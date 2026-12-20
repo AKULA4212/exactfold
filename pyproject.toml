@@ -4,15 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exactfold"
-version = "0.1.0"
+version = "0.2.0"
 description = "Token-counted terminal views with byte-exact local recall"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["tiktoken>=0.9,<1"]
+keywords = ["cli", "tokens", "codex", "diff", "logs", "context"]
 classifiers = ["Operating System :: POSIX :: Linux", "Programming Language :: Python :: 3"]
+
+[project.urls]
+Repository = "https://github.com/AKULA4212/exactfold"
+Issues = "https://github.com/AKULA4212/exactfold/issues"
+Releases = "https://github.com/AKULA4212/exactfold/releases"
 
 [project.scripts]
 exactfold = "exactfold:entry"
 
 [tool.setuptools]
-py-modules = ["exactfold"]
+py-modules = [
+    "exactfold",
+    "_exactfold_diff",
+    "_exactfold_formats",
+    "_exactfold_budget",
+    "_exactfold_python",
+]

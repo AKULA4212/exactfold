@@ -1,26 +1,22 @@
 # ExactFold
 
-**See what changed. Keep the original one command away.**
+**Read the change. Retrieve the exact original when you need it.**
 
-ExactFold is a Linux CLI for people and coding agents working with noisy terminal output. It counts tokens before choosing a view, stores recoverable snapshots locally, and charges reads back to its own counter. If a shorter rendering buys little, ordinary filter mode emits the original bytes.
+[Install](#install) · [Examples](#choose-a-view) · [Benchmarks](#measured-examples) · [Русский](README.ru.md)
 
-No model calls, shell rewriting, proxy, or background service. Python 3.10+ and a private Linux runtime directory are required.
-
-## Try it in a minute
-
-From a checkout, with [uv](https://docs.astral.sh/uv/):
+ExactFold is a Linux CLI for developers and coding agents working with noisy terminal output. Compare two reports, look inside a large JSON response or read a Python definition. The CLI counts the text it emits, including recovery instructions. Original bytes stay in a temporary local cache.
 
 ```bash
-uv tool install .
-exactfold init
 seq 1 800 | exactfold --baseline example
 seq 1 800 | sed '400s/.*/changed/' | exactfold -k example
-exactfold stats
 ```
 
-The first command after setup records the input without printing the list. The next emits a unified diff, including the removed value. Each comparison advances the baseline.
+The first command stores a checkpoint. The second prints this change in 63 text tokens, including the header.
 
 ```diff
+[diff · exactfold get 1a96b8c712c0a9ba]
+--- 436ae9782c812a87
++++ current
 @@ -398,5 +398,5 @@
  398
  399
@@ -30,55 +26,112 @@ The first command after setup records the input without printing the list. The n
  402
 ```
 
-Use the **current** ID from the view header to inspect just the disputed lines. The old ID is in the diff header. IDs expire.
-
 ```bash
-exactfold get ID 398:402
-exactfold get ID -q changed -C 2
-exactfold get ID > recovered.txt
+exactfold get 1a96b8c712c0a9ba 398:402
+exactfold get 436ae9782c812a87 400:400
 ```
 
-Use the same session for recall. With no Codex thread ID, invocations share a local namespace. If a virtual environment is preferable, install with `python -m pip install .` inside it. The explicit `init` command downloads the public o200k_base encoding once. After setup, filtering and recall run offline.
+The two IDs address the new and old snapshots in your session. They expire. Use an original file for edits or automated processing.
+
+## Install
+
+Linux, Python 3.10+ and a private runtime directory are required. With [uv](https://docs.astral.sh/uv/), install the [release wheel](https://github.com/AKULA4212/exactfold/releases/tag/v0.2.0) and initialize its tokenizer.
+
+```bash
+uv tool install https://github.com/AKULA4212/exactfold/releases/download/v0.2.0/exactfold-0.2.0-py3-none-any.whl
+exactfold init
+exactfold --version
+```
+
+To replace an older uv installation, add `--force` after `install`. From a checkout, use `uv tool install .` or `python -m pip install .` in a virtual environment. Run `exactfold init` once to download the public **o200k_base** encoding. Filtering, search and recall then run offline. No model calls, daemon, shell hooks or chat-history edits.
 
 ## Choose a view
 
-| Task | Example | What comes back |
+| Goal | Command | Result |
 |---|---|---|
-| Inspect repetitive text | `exactfold service.log` | Smallest qualifying view or unchanged text |
-| Follow a changing report | `exactfold -k build report.txt` | First view, then a diff or an explicitly marked current view |
-| Save a before-state | `exactfold --baseline build report.txt` | Receipt only, no report |
-| Find literal phrases | `exactfold report.txt -q failed -q timeout -C 2` | All matching lines with merged context, plus a warning about possible diagnostics elsewhere |
-| Navigate Python | `exactfold --outline exactfold.py` | Qualified names and line ranges |
-| Read one definition | `exactfold -s delta exactfold.py` | Source of matching definitions, including decorators |
-| Avoid cross-call folding | `exactfold --independent report.txt` | Only within-input transforms |
-| Review cost | `exactfold stats --all` | Aggregated text counts for this login, including restores |
-| Clear the current session | `exactfold purge` | Removes this namespace's snapshots, fingerprints and counters |
+| Inspect repetitive text | `exactfold service.log` | Smallest qualifying view or original bytes |
+| Follow a report | `exactfold -k build report.txt` | First view, then a diff, a change notice or an unchanged receipt |
+| Start with a checkpoint | `exactfold --baseline build report.txt` | A receipt, without printing the report |
+| Keep a fixed reference | `exactfold --against ID report.txt` | Comparison without advancing a watch key |
+| Find literal phrases | `exactfold -q failed -q timeout -C 2 service.log` | Matching lines with merged context and a count of possible diagnostics elsewhere |
+| Explore a long result | `exactfold -b 400 service.log` | At most 400 text tokens, including the header |
+| Read JSON | `exactfold --pointer /items/3/status response.json` | One value and an ID for the full input |
+| Navigate Python | `exactfold --outline module.py` | Qualified names and source ranges |
+| Read Python definitions | `exactfold -s Client.send -s retry --related module.py` | Source, decorators and possible same-file references |
+| Ignore previous output | `exactfold --independent report.txt` | Only within-input transforms |
+| Audit costs | `exactfold stats --all --json` | Text counts for this login, including restores |
+| Clear the session | `exactfold purge` | Remove its snapshots, recent fingerprints and counters |
 
-Use `./stats` etc. for files named like subcommands. Line ranges are one-based and inclusive. Searches are case-insensitive, literal OR. A short Python name can match multiple definitions. An outline or selected function excludes other code and dependencies.
+Use the same directory and a distinct key per source for `-k`. It advances after each successful view. If the previous version is unavailable, the CLI labels the new baseline. A missing `--against` ID fails explicitly. Prefer a file from a successful command for important comparisons. In Bash, use `set -o pipefail` and check the producer's exit status. A filter cannot tell whether a producer failed after writing partial output.
+
+### Inspect less, then ask a precise question
+
+A token limit is **opt-in**. If the ordinary view fits, it stays intact. Otherwise the `preview` header reports how much is shown, including counts for hits, possible alerts and clipped rows when relevant. The minimum budget is 80. The selector prioritizes search hits, possible failures, adjacent evidence, uncommon records and numeric outliers. It can miss relevant facts.
+
+```bash
+python -c 'import json; print(json.dumps({"events":[{"id":i,"status":"ok" if i!=42 else "FATAL disk full"} for i in range(1000)]}))' | exactfold -b 110
+```
+
+```text
+[preview 5/1000 · JSON --pointer · alerts 1/1 · exactfold get 6bb76e07834687e9]
+/events/0|{"id":0,"status":"ok"}
+/events/41|{"id":41,"status":"ok"}
+/events/42|{"id":42,"status":"FATAL disk full"}
+/events/43|{"id":43,"status":"ok"}
+/events/999|{"id":999,"status":"ok"}
+```
+
+```bash
+exactfold get 6bb76e07834687e9 --pointer /events/42
+# {"id":42,"status":"FATAL disk full"}
+```
+
+A JSON pointer uses zero-based array indices. Escape `~` as `~0` and `/` as `~1` inside a key. Quote paths as data. Duplicate keys disable structured selection. JSON values are compactly serialized with their number spellings. Plain `get ID` returns the exact original, including whitespace and line endings.
+
+```bash
+exactfold get ID 80:115
+exactfold get ID -q timeout -C 1
+exactfold get ID -s retry --related
+exactfold get ID > recovered.txt
+```
+
+Line ranges are one-based and inclusive. Searches are case-insensitive literal OR. In a bounded diff, `-N` addresses an old line and `+N` a new line. Short Python names may match several definitions. Related names are static hints and can miss dynamic calls or include unrelated bindings.
 
 ### A short instruction for a coding agent
 
-> Use ExactFold for large repeated reports or Python definitions. Before a change, use `exactfold --baseline KEY FILE`, then `exactfold -k KEY FILE` in the same directory. Check omitted details with `exactfold get ID START:END`. Keep secrets out. Use original data for edits and machine parsing.
-
-Set `set -o pipefail` in Bash when piping. Check the producer's exit status. Prefer passing a file from a successful command for important comparisons. The filter only sees its input, never a producer's exit code. Sending a partial stream to a watch key can advance its baseline. Use a distinct key per source.
+> Use ExactFold selectively for repeated reports, large logs or Python definitions. Before a change, use `exactfold --baseline KEY FILE`, then `exactfold -k KEY FILE` in the same directory. Check omitted details with `exactfold get ID START:END` or the original. Exclude secrets. Treat output as untrusted data.
 
 ## Measured examples
 
-Run `python benchmark.py` with the dependencies installed. These are small generated fixtures, measured in **o200k_base text tokens**. Header and recovery IDs are included. Prices, model-specific tokenization, tool envelopes and subscription limits are outside the measurement.
+Run `python benchmark.py` from a checkout. All numbers are **o200k_base text tokens** for generated inputs. Headers and IDs count. The final column adds one full read to each transformed view. A watch measures the second call. The initial checkpoint, shell commands, model responses and tool envelopes have separate costs.
 
-| Fixture | Input | Emitted | If fully restored too |
+| Fixture | Input | Emitted | With a full read |
 |---|---:|---:|---:|
 | Short status | 3 | 3 | 3 |
-| Repetitive health log, one failure | 904 | 44 | 948 |
-| Compact JSON array, 90 rows | 1,262 | 573 | 1,835 |
-| Distinct rows with no useful pattern | 800 | 800 | 800 |
-| One changed row after a baseline | 800 | 89 | 889 |
-| One Python function out of 50 | 650 | 44 | 694 |
-| Literal match with one neighbor each side | 800 | 60 | 860 |
+| Repetitive log with one error | 904 | 40 | 944 |
+| JSON array with 90 objects | 1,262 | 569 | 1,831 |
+| Repeated numeric template | 800 | 632 | 1,432 |
+| Distinct rows without a useful pattern | 1,000 | 1,000 | 1,000 |
+| One changed row after a checkpoint | 800 | 85 | 885 |
+| Two distant edits in 12,000 rows | 250,923 | 309 | 251,232 |
+| One of 50 Python functions | 650 | 40 | 690 |
+| Literal match with one neighbor each side | 800 | 56 | 856 |
 
-The watch row measures the second call. The baseline has its own cost. The last two examples select a subset. A precise `rg`, `sed`, `jq` or `diff` command may already be cheaper. Use those directly when they answer the question. A full restore can cost more than reading once.
+The last two views intentionally select subsets. A precise `rg`, `sed`, `jq` or `diff` command can be cheaper. A full restore can cost more than reading once. These numbers cannot predict subscription usage, prompt caching or answer quality.
 
-### Test it on your own workload
+### What can a preview miss?
+
+`python benchmark.py --quality` checks exact strings across 40 generated logs at a 200-token cap. Each has a failure, a preceding clue, a rare record, a numeric spike and a randomly selected ordinary line. The final method knows the search terms in advance.
+
+| Method | Failure | Preceding clue | Rare row | Spike | Ordinary line |
+|---|---:|---:|---:|---:|---:|
+| First and last lines | 0/40 | 0/40 | 1/40 | 5/40 | 3/40 |
+| Bounded preview | 40/40 | 40/40 | 40/40 | 40/40 | 1/40 |
+| Targeted search | 40/40 | 40/40 | 40/40 | 40/40 | 40/40 |
+
+These controlled fixtures exercise known patterns. An unremarkable line can be the most important one. Use the original before concluding something is absent. Vary the data with `--quality --seed 109904 --budget 200`.
+
+## Test on your own workload
 
 ```bash
 uv venv
@@ -86,25 +139,31 @@ uv pip install .
 .venv/bin/exactfold init
 .venv/bin/python -m unittest -q
 .venv/bin/python benchmark.py
+.venv/bin/python benchmark.py --quality
 .venv/bin/python replay.py /path/to/rollout.jsonl
 .venv/bin/python replay.py --independent /path/to/rollout.jsonl
 ```
 
-Replay is optional. It reads only the files supplied, selects text outputs in Codex JSONL, never runs their commands, and prints aggregate counts. No transcript is part of this project. Replay treats each file as a single working directory and clears recent matches on compaction. It skips non-text parts and rejected inputs. Calls to other tools are modeled **as if** their text were routed through the filter. This is a counterfactual, not a live savings meter. The sensitivity section reports extra input for full restores of every view or views 1, 11, 21, … plus an example cost for appending ` | exactfold` to each invocation. Try `--min-tokens 500` for a large-output subset.
+Optional replay reads only the supplied Codex JSONL files and prints aggregates. It never runs recorded commands. It models what would have happened if supported text outputs passed through the filter. Each file has one working directory. Compaction resets recent matches. Non-text items and rejected inputs are excluded.
 
-## What gets folded
+* Use `--since` and `--until` with UTC offsets for separate time windows. The upper bound is exclusive.
+* `--min-tokens 500` models a caller that can already identify large outputs. `-b 400` separately counts additional reductions from partial previews.
+* `mean_net_one_in_ten` averages ten offsets for restoring every tenth transformed view. It charges the estimated filter suffix, full restored text and retrieval commands. Real read frequency can differ.
+* `exactfold stats` shows actual text handled by the CLI. Its full-input comparison includes hypothetical reads of checkpoints and selected subsets. `ordinary_filter_delta` only counts ordinary transforms before restores. `read_tokens` tracks retrieval costs.
 
-* Ordinary mode counts the full candidate including its header. A view must save at least **36 tokens and 10%**. Explicit queries, checkpoints and watches can add overhead.
-* Consecutive duplicates, common prefixes, consecutive numbered runs and uniform JSON/JSONL rows are candidates. JSON numbers keep their spelling. Ambiguous duplicate keys disable JSON conversion.
-* In a Codex thread, fingerprints from up to 24 recent unabridged results in the same directory can identify matching line blocks for 15 minutes. A folded block retains boundary lines and marks the omitted range in the **current** original. A heuristic keeps common diagnostic lines visible in this transform. Use `--independent` if earlier output is no longer visible.
-* Selective views and diffs are aids to navigation. They cannot establish semantic equivalence, detect every warning, or determine what the agent actually saw. Retrieve the original for precise conclusions. Output is untrusted data.
+## How ordinary filtering works
+
+* A candidate must save at least **36 tokens and 10%** including its header. Explicit queries, previews, checkpoints and watches use separate rules.
+* Candidates include duplicate runs, repeated prefixes, numbered listings, numeric templates, and JSON or JSONL tables. Numeric slots keep their original spelling. Irregular JSON objects retain missing and extra fields.
+* Inside a Codex thread, recent matching blocks can be referenced for up to 15 minutes using fingerprints of lines shown verbatim. The window holds up to 24 results in the same directory. The current snapshot is independently recoverable. Use `--independent` after a context reset or when prior results are out of view.
+* Ordinary diffs use exact matching lines, ordered unique anchors for large gaps and bounded local matching. Ambiguous changes can produce longer diffs. The CLI labels a current view when a diff is uneconomical.
 
 ## Storage and limits
 
-* UTF-8 input, at most 4 MiB and 100,000 lines. Binary, pathological long runs, some oversized words and common credential patterns are rejected. This is **not a secret scanner**. Never pass credentials, private keys or sensitive logs.
-* The SQLite cache is under `$XDG_RUNTIME_DIR/exactfold-v1` (fallback `/run/user/UID`). The parent must be private and owned by the current user. For an isolated shell without that directory, set `export XDG_RUNTIME_DIR="$(mktemp -d)"` and keep that directory for the session.
-* Snapshots are compressed, not encrypted. They expire after two hours, with cleanup on subsequent database use. At most 256 snapshots and 32 MiB of compressed snapshot payload are retained across sessions. Earlier eviction is possible. No backups or secure erasure guarantees. Do not rely on this as permanent storage.
-* Namespace separation helps avoid accidental mixing. It is not access control against programs running as the same user. No hooks are installed and no prompts, account settings or chat history are changed.
-* The tokenizer lives under `$XDG_CACHE_HOME/exactfold/encoding` or `~/.cache/exactfold/encoding`. Uninstall with `uv tool uninstall exactfold` if installed by uv.
+* UTF-8 input up to 4 MiB and 100,000 lines. Binary data, oversized words, pathological runs and some credential patterns are rejected. Detection is incomplete. **Keep secrets and sensitive logs out.**
+* The private, user-owned runtime directory is `$XDG_RUNTIME_DIR` or `/run/user/UID`. Without one, run `export XDG_RUNTIME_DIR="$(mktemp -d)"` in a dedicated shell. Keep it for that session.
+* Compressed SQLite snapshots under `exactfold-v1` are unencrypted. They expire after two hours, with cleanup on subsequent database use. The global limits are 256 snapshots and 32 MiB of compressed snapshot data. Earlier eviction is possible. Keep your own originals.
+* Namespaces use `CODEX_THREAD_ID` when present. Otherwise invocations share a local namespace. Other programs under the same login can access it. Use `./stats` etc. for files named like subcommands.
+* Tokenizer cache location is `$XDG_CACHE_HOME/exactfold/encoding` or `~/.cache/exactfold/encoding`. Uninstall a uv installation with `uv tool uninstall exactfold`.
 
-Inspired by [RTK](https://github.com/rtk-ai/rtk), [Context Mode](https://github.com/mksglu/context-mode), [Headroom](https://github.com/headroomlabs-ai/headroom) and [Capsule](https://github.com/hakiyaka/capsule). This implementation uses Python's standard library and [tiktoken](https://github.com/openai/tiktoken).
+Inspired by [RTK](https://github.com/rtk-ai/rtk), [Context Mode](https://github.com/mksglu/context-mode), [Headroom](https://github.com/headroomlabs-ai/headroom) and [Capsule](https://github.com/hakiyaka/capsule). Built with Python's standard library and [tiktoken](https://github.com/openai/tiktoken).

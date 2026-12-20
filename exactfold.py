@@ -1,9 +1,7 @@
 """Local Codex text views. No shell evaluation, network, or transcript editing."""
 
 import argparse
-import ast
 import collections
-import difflib
 import hashlib
 import itertools
 import json
@@ -17,7 +15,14 @@ import zlib
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "0.1.0"
+from _exactfold_budget import MIN_BUDGET, preview
+from _exactfold_diff import delta, lines_of
+from _exactfold_formats import json_candidates, json_view, numeric_rows, pointer_value
+from _exactfold_python import SourceError, source_view
+
+__all__ = ["count", "delta", "digest", "entry", "json_view", "render"]
+
+VERSION = "0.2.0"
 MAX = 4 * 1024 * 1024
 TTL = 7200
 
@@ -60,11 +65,11 @@ def encoder():
         return tiktoken.get_encoding("o200k_base")
 
 
-def count(s):
+def count(s: str) -> int:
     return len(encoder().encode_ordinary(s))
 
 
-def digest(b):
+def digest(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()[:16]
 
 
@@ -85,11 +90,33 @@ def namespace():
     return digest((os.getenv("CODEX_THREAD_ID") or "local").encode())
 
 
+class SnapshotUnavailable(Problem):
+    """No matching, unexpired content in this namespace."""
+
+
 def connect():
-    db = sqlite3.connect(state_dir() / "views.sqlite", timeout=3)
+    path = state_dir() / "views.sqlite"
+    # Set private permissions even when imported as a library under umask 022.
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(fd)
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise Problem("Unsafe snapshot database")
+    db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA secure_delete=ON")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS cache(ns TEXT,id TEXT,ts REAL,raw BLOB,PRIMARY KEY(ns,id));
+    CREATE TABLE IF NOT EXISTS token_counts(ns TEXT,id TEXT,source INTEGER,receipt INTEGER,PRIMARY KEY(ns,id));
+    CREATE TRIGGER IF NOT EXISTS prune_costs AFTER DELETE ON cache
+    BEGIN DELETE FROM token_counts WHERE ns=OLD.ns AND id=OLD.id; END;
     CREATE TABLE IF NOT EXISTS track(ns TEXT,k TEXT,id TEXT,ts REAL,PRIMARY KEY(ns,k));
     CREATE TABLE IF NOT EXISTS recent(ns TEXT,scope TEXT,ts REAL,hashes BLOB);
     CREATE TABLE IF NOT EXISTS metrics(ns TEXT,mode TEXT,calls INTEGER,src INTEGER,dst INTEGER,PRIMARY KEY(ns,mode));
@@ -97,28 +124,53 @@ def connect():
     db.execute("BEGIN IMMEDIATE")
     for tbl in ("cache", "track"):
         db.execute(f"DELETE FROM {tbl} WHERE ts<?", (time.time() - TTL,))
+    db.execute("DELETE FROM recent WHERE ts<?", (time.time() - RECENT_TTL,))
+    db.commit()  # An expired read must not roll back expiry.
+    db.execute("BEGIN IMMEDIATE")
     return db
 
 
-def save(db, ns, ref, raw):
+def unchanged(ref):
+    return f"[unchanged · exactfold get {ref}]\n"
+
+
+def _costs(db, ns, ref, raw):
+    """Called only after checking the stored blob against its content ID."""
+    pair = db.execute(
+        "SELECT source,receipt FROM token_counts WHERE ns=? AND id=?", (ns, ref)
+    ).fetchone()
+    if pair is None:
+        pair = (count(raw.decode()), count(unchanged(ref)))
+        db.execute("REPLACE INTO token_counts VALUES(?,?,?,?)", (ns, ref, *pair))
+    return pair
+
+
+def save(db, ns, ref, raw, source_cost=None):
     db.execute(
         "REPLACE INTO cache VALUES(?,?,?,?)",
         (ns, ref, time.time(), zlib.compress(raw, 1)),
     )
+    db.execute("DELETE FROM token_counts WHERE ns=? AND id=?", (ns, ref))
+    if source_cost is not None:
+        db.execute(
+            "INSERT INTO token_counts VALUES(?,?,?,?)",
+            (ns, ref, source_cost, count(unchanged(ref))),
+        )
     db.execute("""DELETE FROM cache WHERE rowid IN (SELECT rowid FROM
       (SELECT rowid,sum(length(raw)) OVER (ORDER BY ts DESC,rowid DESC) AS bytes,
        row_number() OVER (ORDER BY ts DESC,rowid DESC) AS n FROM cache)
        WHERE bytes>33554432 OR n>256)""")
 
 
-def fetch(db, ns, ref):
+def fetch(db: sqlite3.Connection, ns: str, ref: str) -> bytes:
     row = db.execute("SELECT raw FROM cache WHERE ns=? AND id=?", (ns, ref)).fetchone()
     if not row:
-        raise Problem(
+        raise SnapshotUnavailable(
             "Snapshot not found in this session or expired. Re-read the source."
         )
-    raw = zlib.decompress(row[0])
-    if digest(raw) != ref:
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(row[0], MAX + 1)
+    if len(raw) > MAX or not decoder.eof or decoder.unused_data or digest(raw) != ref:
         raise Problem("Snapshot integrity error")
     return raw
 
@@ -129,10 +181,6 @@ def record(db, ns, mode, a, b):
                  calls=calls+1,src=src+excluded.src,dst=dst+excluded.dst""",
         (ns, mode, a, b),
     )
-
-
-def lines_of(s):
-    return s.splitlines(keepends=True)
 
 
 def numbered(lines, a, b):
@@ -157,8 +205,9 @@ def excerpt(lines, indices, c):
 def select(s, q, c):
     lines = lines_of(s)
     terms = [v.casefold() for v in q]
+    folded_lines = (line.casefold() for line in lines)
     indices = [
-        i for i, line in enumerate(lines) if any(v in line.casefold() for v in terms)
+        i for i, line in enumerate(folded_lines) if any(v in line for v in terms)
     ]
 
     outside = []
@@ -181,35 +230,43 @@ def select(s, q, c):
     )
 
 
-def symbols(s, name):
+def _source(s, name, related=False):
     try:
-        tree = ast.parse(s)
-    except (SyntaxError, ValueError, RecursionError):
-        raise Problem("Invalid Python source. Use -q or read the original.")
-    ls = s.splitlines(keepends=True)
-    rows = []
+        return source_view(s, name, related)
+    except SourceError as e:
+        raise Problem(str(e)) from e
 
-    def visit(node, prefix):
-        for v in ast.iter_child_nodes(node):
-            if isinstance(v, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                key = prefix + v.name
-                a = min([v.lineno] + [x.lineno for x in v.decorator_list])
-                b = v.end_lineno
-                if not name:
-                    rows.append(
-                        f"{a}-{b} {'class' if isinstance(v, ast.ClassDef) else 'def'} {key}\n"
-                    )
-                elif key == name or v.name == name:
-                    rows.append(f"{a}-{b} {key}\n" + "".join(ls[a - 1 : b]) + "\n")
-                visit(v, key + ".")
-            else:
-                visit(v, prefix)
 
-    try:
-        visit(tree, "")
-    except RecursionError:
-        raise Problem("Python nesting too deep")
-    return "".join(rows) or "No matching Python definitions\n"
+def symbols(s, name, related=False):
+    data = _source(s, name, related)
+    return data.body + data.hints
+
+
+def python_selection(s, ref, names, related, budget):
+    data = _source(s, names, related)
+    mode = "python subset" if names else "python outline"
+    complete = f"[{mode} · exactfold get {ref}]\n" + data.body + data.hints
+    if not budget or count(complete) <= budget:
+        return mode, complete
+    if data.hints:
+        core = f"[{mode} · hints omitted · exactfold get {ref}]\n" + data.body
+        if count(core) <= budget:
+            return mode, core
+    note = ""
+    if data.hints:
+        note = " · hints omitted"
+    if data.missing:
+        note += f" · {len(data.missing)} missing"
+    return "preview", preview(
+        s,
+        ref,
+        budget,
+        count,
+        CRITICAL,
+        outline=None if names else data.body,
+        symbol_ranges=data.spans if names else None,
+        note=note,
+    )
 
 
 def exact_runs(s):
@@ -244,172 +301,124 @@ def prefixes(s):
     return "".join(out)
 
 
-class Num(str):
-    pass
-
-
-def unique(pairs):
-    d = dict(pairs)
-    if len(d) != len(pairs):
-        raise ValueError("duplicate key")
-    return d
-
-
-def js(v):
-    if type(v) is Num:
-        return str(v)
-    if type(v) is dict:
-        return "{" + ",".join(js(k) + ":" + js(x) for k, x in v.items()) + "}"
-    if type(v) is list:
-        return "[" + ",".join(map(js, v)) + "]"
-    return json.dumps(v, ensure_ascii=False, allow_nan=False)
-
-
-def json_view(s, ndjson=False):
-    try:
-
-        def parse(text):
-            return json.loads(
-                text, object_pairs_hook=unique, parse_float=Num, parse_int=Num
-            )
-
-        if ndjson:
-            rows = s.strip().split("\n")
-            if len(rows) < 3 or not all(row.lstrip().startswith("{") for row in rows):
-                return None
-            v = [parse(x) for x in rows]
-            if not all(isinstance(row, dict) and list(row) == list(v[0]) for row in v):
-                return None
-        else:
-            v = parse(s)
-        if not isinstance(v, (dict, list)):
-            return None
-        if (
-            isinstance(v, list)
-            and len(v) >= 3
-            and type(v[0]) is dict
-            and v[0]
-            and all(type(x) is dict and list(x) == list(v[0]) for x in v)
-        ):
-            result = (
-                "columns "
-                + js(list(v[0]))
-                + "\n"
-                + "".join(js(list(x.values())) + "\n" for x in v)
-            )
-        else:
-            result = js(v) + "\n"
-        result.encode()
-        return result
-    except (ValueError, RecursionError, OverflowError):
-        return None
-
-
-def delta(before, after, old):
-    if before == after:
-        return f"unchanged vs {old}\n"
-    a, b = lines_of(before), lines_of(after)
-    if len(a) * len(b) > 12000000:
-        # Keep the absolute offsets. Avoid quadratic work on large inventories.
-        head = 0
-        while head < min(len(a), len(b)) and a[head] == b[head]:
-            head += 1
-        tail = 0
-        while tail < min(len(a), len(b)) - head and a[-tail - 1] == b[-tail - 1]:
-            tail += 1
-        left = a[head : len(a) - tail]
-        right = b[head : len(b) - tail]
-        if len(left) + len(right) > 2000:
-            return None
-
-        def chunk(prefix, lines):
-            return "".join(
-                prefix + x + ("" if x.endswith("\n") else "\n\\ No newline at EOF\n")
-                for x in lines
-            )
-
-        return (
-            f"--- {old}\n+++ current\n@@ -{head + bool(left)},{len(left)} +{head + bool(right)},{len(right)} @@\n"
-            + chunk("-", left)
-            + chunk("+", right)
-        )
-    diff = difflib.unified_diff(a, b, fromfile=old, tofile="current", n=2)
-    return "".join(
-        x if x.endswith("\n") else x + "\n\\ No newline at EOF\n" for x in diff
-    )
-
-
-# Fingerprints only for unfiltered, unabridged results. No chains of summaries.
+# Fingerprints of verbatim source lines only. Omitted lines never become evidence.
 # The expanded CURRENT snapshot is available, independent of older cache entries.
 WINDOW = 24
 MAX_LINES = 2400
 RECENT_TTL = 900
 CRITICAL = re.compile(
-    r"(?i)\b(?:error\w*|fail\w*|warn\w*|fatal|panic|exception|denied|critical|traceback|timeout|assert\w*|не удалось|ошиб\w*|отказ\w*|предупрежд\w*)\b"
+    r"(?i)\b(?:error\w*|fail\w*|warn\w*|fatal|panic|exception|denied|critical|traceback|timeout|assert\w*|\w+(?:Error|Exception)|segfault|aborted|timed out|unreachable|unauthorized|forbidden|не удалось|ошиб\w*|отказ\w*|предупрежд\w*)\b"
 )
 
 
-def fingerprints(lines, salt):
+def fingerprints(lines: list[str], salt: bytes) -> list[bytes]:
     return [
         hashlib.blake2b(x.encode(), key=salt, digest_size=16).digest() for x in lines
     ]
 
 
-def fold(s, previous, salt):
-    lines = lines_of(s)
-    if not 6 <= len(lines) <= MAX_LINES:
-        return None
-    ids = fingerprints(lines, salt)
-    # Index three complete lines; cap work on very repetitive data.
-    index = collections.defaultdict(list)
+def _repeated_ranges(ids, previous, lines):
+    """Match only complete original lines. No invisible local antecedents."""
+    n = len(ids)
+    wanted = set(ids)
+    seen: dict[bytes, list[tuple[list[bytes], int]]] = collections.defaultdict(list)
     for past in [ids, *previous]:
-        for i in range(len(past) - 2):
-            key = (past[i], past[i + 1], past[i + 2])
-            if len(index[key]) < 8:
-                index[key].append((past, i))
-    out = []
+        for offset, key in enumerate(past):
+            if key in wanted and len(seen[key]) < 12:
+                seen[key].append((past, offset))
+    hidden = bytearray(n)
+    protected = bytearray(bool(CRITICAL.search(s)) for s in lines)
     i = 0
-    n = len(lines)
     while i < n:
-        size = 0
-        loc = None
-        for other, j in index.get(tuple(ids[i : i + 3]), ()):
-            limit = min(n - i, len(other) - j, i - j if other is ids else n)
-            if limit <= size:
-                continue
-            k = 0
-            while k < limit and ids[i + k] == other[j + k]:
-                k += 1
-            if k > size:
-                size = k
-                loc = j if other is ids else None
-        if size < 5:
-            out.append(lines[i])
+        if protected[i]:
             i += 1
             continue
-        end = i + size
-        # Leave boundaries and diagnostic lines verbatim, including duplicates.
-        start = i
-        for edge in itertools.chain(
-            (v for v in range(i + 1, end - 1) if CRITICAL.search(lines[v])), [end - 1]
-        ):
-            if (
-                edge - start >= 4
-                and sum(len(x) for x in lines[start + 1 : edge]) >= 105
+        length = 0
+        source = None
+        for other, j in seen[ids[i]]:
+            limit = min(n - i, len(other) - j, i - j if other is ids else n)
+            if limit <= length:
+                continue
+            k = 0
+            while (
+                k < limit
+                and not protected[i + k]
+                and not (other is ids and hidden[j + k])
+                and ids[i + k] == other[j + k]
             ):
-                out.append(lines[start])
-                where = (
-                    "recent output"
-                    if loc is None
-                    else f"L{loc + start - i + 2}:{loc + edge - i}"
-                )
-                out.append(f"[L{start + 2}:{edge} identical to {where}]\n")
-            else:
-                out.extend(lines[start:edge])
-            start = edge
-        out.append(lines[end - 1])
-        i = end
-    return "".join(out)
+                k += 1
+            if k > length:
+                length = k
+                source = j if other is ids else None
+        if not length:
+            i += 1
+            continue
+        stop = i + length
+        # The boundaries of a large recalled block help orient the reader.
+        start = i
+        end = stop
+        if source is None and (length >= 8 or (i == 0 and stop == n)):
+            start += 1
+            end -= 1
+        span = sum(len(lines[j]) for j in range(start, end))
+        if span >= (105 if source is None else 76) and start < end:
+            hidden[start:end] = b"\1" * (end - start)
+            yield start, end, source
+            i = stop
+        else:
+            i += 1
+
+
+def fold(s, previous, salt):
+    lines = lines_of(s)
+    if not 2 <= len(lines) <= MAX_LINES:
+        return None
+    ids = fingerprints(lines, salt)
+    parts = []
+    last = 0
+    for start, end, source in _repeated_ranges(ids, previous, lines):
+        parts.extend(lines[last:start])
+        label = f"L{start + 1}:{end}"
+        if source is not None:
+            marker = f"[{label} = L{source + 1}:{source + end - start}]"
+        else:
+            snippet = ""
+            if end - start <= 6:
+                anchor = next((x.strip() for x in lines[start:end] if x.strip()), "")
+                if anchor:
+                    snippet = " · " + anchor[:22] + ("…" if len(anchor) > 22 else "")
+            marker = f"[{label} identical to recent output{snippet}]"
+        parts.append(marker + "\n")
+        last = end
+    if not last:
+        return None
+    parts.extend(lines[last:])
+    return "".join(parts)
+
+
+def visible_fingerprints(s: str, mode: str, v: str, salt: bytes) -> list[bytes]:
+    """Keep only lines actually present verbatim. Boundaries break matches."""
+    if len(s) < 160 or not 2 <= s.count("\n") + int(not s.endswith("\n")) <= MAX_LINES:
+        return []
+    lines = lines_of(s)
+    if mode == "raw":
+        return fingerprints(lines, salt)
+    # A missing line gets a reserved non-match so two separated runs cannot join.
+    # Record only exact, contiguous source subsequences rendered in the same order.
+    original = set(lines)
+    shown = lines_of(v)[1:]
+    if len(shown) > MAX_LINES:
+        return []
+    hashes = fingerprints(shown, salt)
+    result = []
+    matched = 0
+    for i, ln in enumerate(shown):
+        if ln in original:
+            result.append(hashes[i])
+            matched += len(ln)
+        elif result and result[-1] != b"\0" * 16:
+            result.append(b"\0" * 16)
+    return result if matched >= 160 else []
 
 
 def numbered_runs(s):
@@ -447,7 +456,6 @@ def numbered_runs(s):
 
 
 def recent(db, ns, scope):
-    db.execute("DELETE FROM recent WHERE ts<?", (time.time() - RECENT_TTL,))
     items = db.execute(
         "SELECT hashes FROM recent WHERE ns=? AND scope=? ORDER BY rowid DESC LIMIT ?",
         (ns, scope, WINDOW),
@@ -455,10 +463,10 @@ def recent(db, ns, scope):
     return [[buf[i : i + 16] for i in range(0, len(buf), 16)] for (buf,) in items]
 
 
-def remember(db, ns, scope, s, salt):
-    lines = lines_of(s)
-    if 5 <= len(lines) <= MAX_LINES and len(s) >= 160:
-        hashes = b"".join(fingerprints(lines, salt))
+def remember(db, ns, scope, s, mode, v, salt):
+    ids = visible_fingerprints(s, mode, v, salt)
+    if ids:
+        hashes = b"".join(ids)
         db.execute(
             "INSERT INTO recent VALUES(?,?,?,?)", (ns, scope, time.time(), hashes)
         )
@@ -473,7 +481,7 @@ def render(
     a = count(s)
 
     def frame(mode, body):
-        return f"[exactfold {mode} · original: exactfold get {ref}]\n" + body
+        return f"[{mode} · exactfold get {ref}]\n" + body
 
     if q or outline or symbol:
         mode = "matches" if q else "python subset" if symbol else "python outline"
@@ -498,14 +506,22 @@ def render(
         if best[0] == "diff":
             return best
     if s.lstrip().startswith(("[", "{")):
-        candidate = json_view(s)
-        consider("JSON", candidate)
-        if candidate is None:
-            consider("JSONL", json_view(s, True))
+        got_json = False
+        for candidate in json_candidates(s):
+            got_json = True
+            consider("JSON", candidate)
+        if not got_json:
+            for candidate in json_candidates(s, True):
+                got_json = True
+                consider("JSONL", candidate)
+        if got_json:
+            return best
     if 3 <= s.count("\n") <= 100000:
         r = exact_runs(s)
         consider("runs", r)
         consider("prefix", prefixes(r))
+        if r == s or len(r) > len(s) * 0.5:
+            consider("numeric", numeric_rows(s, CRITICAL))
         if len(s) < 500000 and s.count("\n") < 10000:
             consider("numbered", numbered_runs(s))
             consider("repeat", fold(s, previous, salt))
@@ -513,11 +529,21 @@ def render(
 
 
 CREDENTIAL_PATTERN = re.compile(
-    r'(?im)-----BE[G]IN [^\n]*PRIVATE KEY-----|\b(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})|\b(?:authorization|password|api[_-]?key|access[_-]?token|secret|cookie)["\x27]?\s*[:=]\s*\S+'
+    r"(?i)-----BE[G]IN [^\n]*PRIVATE KEY-----"
+    r"|\b(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+    r"|\bbearer[ \t]+[A-Za-z0-9._~+/-]{16,}"
+    r"|\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://[^/\s:@]+:[^/\s@]+@"
+    r'|\b(?:authorization|password|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|cookie)["\x27]?\s*[:=]\s*\S+'
 )
 
 
-def validate(raw):
+# Match a potential oversized word only at its left boundary. Consume
+# repeated runs once, even when many of them narrowly miss the limit.
+_LONG_WORD = re.compile(r"(?<![^\W\d])[^\W\d]{32768}")
+_RUN = re.compile(r"(.)\1{63,}")
+
+
+def validate(raw: bytes) -> str:
     if len(raw) > MAX:
         raise Problem("Over 4 MiB. Narrow the source first.")
     if b"\x00" in raw:
@@ -526,16 +552,20 @@ def validate(raw):
         s = raw.decode()
     except UnicodeError:
         raise Problem("Expected UTF-8 text")
-    if (
-        s.count("\n") > 100000
-        or len(lines_of(s)) > 100000
-        or re.search(r"[a-zA-Z_]{32768}", s)
-    ):
+    if s.count("\n") + int(not s.endswith("\n")) > 100000 or _LONG_WORD.search(s):
         raise Problem("Too many lines or a very long word. Narrow the source first.")
-    if re.search(r"(.)\1{8192}", s):
+    if any(m.end() - m.start() > 8192 for m in _RUN.finditer(s)):
         raise Problem("Pathological repeated characters. Narrow the source first.")
     if CREDENTIAL_PATTERN.search(s):
         raise Problem("Possible credential: no output or snapshot. Redact at source.")
+    if "\\u" in s:
+        # The JSON view decodes escapes. Check an ASCII-decoded copy for
+        # credential markers which would become visible only after rendering.
+        decoded = re.sub(r"\\u00([0-7][0-9a-fA-F])", lambda m: chr(int(m[1], 16)), s)
+        if CREDENTIAL_PATTERN.search(decoded):
+            raise Problem(
+                "Possible credential: no output or snapshot. Redact at source."
+            )
     return s
 
 
@@ -553,6 +583,69 @@ def read_source(source):
     return raw
 
 
+def report(rows, as_json=False):
+    """Report emitted text separately from the hypothetical full-input baseline."""
+    by_mode = {k: {"calls": n, "source": a, "shown": b} for k, n, a, b in rows}
+    totals = {
+        k: sum(item[k] for item in by_mode.values())
+        for k in ("calls", "source", "shown")
+    }
+    source = totals["source"]
+    shown = totals["shown"]
+    reads = by_mode.get("read", {}).get("shown", 0)
+    # A receipt is not evidence that the whole file would otherwise have
+    # been sent. Keep explicit checkpoints outside the filter-only number.
+    direct = sum(
+        a - b
+        for mode, _, a, b in rows
+        if mode
+        not in {
+            "read",
+            "baseline",
+            "matches",
+            "preview",
+            "python subset",
+            "python outline",
+            "JSON selection",
+        }
+        and not mode.startswith("watch/")
+    )
+    totals.update(read_tokens=reads, delta=source - shown, ordinary_filter_delta=direct)
+    if as_json:
+        return (
+            json.dumps(
+                {"encoding": "o200k_base", "totals": totals, "modes": by_mode},
+                sort_keys=True,
+            )
+            + "\n"
+        )
+    return (
+        "o200k_base | calls | source | shown (incl. reads)\n"
+        + "".join("{} {} {} {}\n".format(*r) for r in rows)
+        + f"Full input minus emitted text: {source - shown} tokens (includes {reads} restored).\n"
+        + f"Ordinary filter alone, before restores: {direct} tokens.\n"
+        + "Text estimates only. Excludes command cost, caching and model replies.\n"
+    )
+
+
+def json_selection(s, ref, pointer, budget, *, header):
+    value = pointer_value(s, pointer)
+    mode = "JSON selection"
+    result = (f"[{mode} · exactfold get {ref}]\n" if header else "") + value
+    if budget and count(result) > budget:
+        # A pointer relative to a subtree would not address the snapshot.
+        return "preview", preview(
+            value,
+            ref,
+            budget,
+            count,
+            CRITICAL,
+            structured=False,
+            note="JSON selection",
+        )
+    return mode, result
+
+
 def run(args, db, ns):
     if args.cmd == "purge":
         for t in ("track", "cache", "metrics", "recent"):
@@ -563,16 +656,28 @@ def run(args, db, ns):
             "SELECT mode,sum(calls),sum(src),sum(dst) FROM metrics WHERE ns=? OR ? GROUP BY mode ORDER BY mode",
             (ns, args.all),
         ).fetchall()
-        a = sum(r[2] for r in rows)
-        b = sum(r[3] for r in rows)
-        return (
-            "o200k_base | calls | source | shown (incl. reads)\n"
-            + "".join("{} {} {} {}\n".format(*r) for r in rows)
-            + f"Full input minus emitted text: {a - b} tokens. Excludes command cost, caching and model replies.\n"
-        ).encode()
+        return report(rows, args.json).encode()
     if args.cmd == "get":
         raw = fetch(db, ns, args.id)
+        if args.pointer is not None:
+            _, out = json_selection(
+                raw.decode(), args.id, args.pointer, args.budget, header=False
+            )
+            record(db, ns, "read", 0, count(out))
+            return out.encode()
+        if args.outline or args.symbol:
+            _, out = python_selection(
+                raw.decode(), args.id, args.symbol, args.related, args.budget
+            )
+            record(db, ns, "read", 0, count(out))
+            return out.encode()
+        if not args.range and not args.q:
+            total, _ = _costs(db, ns, args.id, raw)
+            if args.budget is None or total <= args.budget:
+                record(db, ns, "read", 0, total)
+                return raw
         s = raw.decode()
+        first = 1
         if args.range:
             m = re.fullmatch(r"([1-9]\d*):([1-9]\d*)", args.range)
             if not m or int(m[1]) > int(m[2]):
@@ -580,11 +685,23 @@ def run(args, db, ns):
             lines = lines_of(s)
             if int(m[1]) > len(lines):
                 raise Problem("Range outside snapshot")
-            s = "".join(lines[int(m[1]) - 1 : int(m[2])])
-        if args.q:
-            s = select(s, args.q, args.C)
-        record(db, ns, "read", 0, count(s))
-        return s.encode()
+            first = int(m[1])
+            s = "".join(lines[first - 1 : int(m[2])])
+        v = select(s, args.q, args.C) if args.q else s
+        if args.budget and count(v) > args.budget:
+            v = preview(
+                s,
+                args.id,
+                args.budget,
+                count,
+                CRITICAL,
+                q=args.q or (),
+                c=args.C,
+                first=first,
+                structured=not args.range,
+            )
+        record(db, ns, "read", 0, count(v))
+        return v.encode()
     raw = args.raw
     s = args.text
     ref = digest(raw)
@@ -593,10 +710,11 @@ def run(args, db, ns):
         if not raw:
             raise Problem("Refusing to checkpoint an empty source")
         key = digest((os.getcwd() + "\0" + args.baseline).encode())
-        save(db, ns, ref, raw)
+        source_cost = count(s)
+        save(db, ns, ref, raw, source_cost)
         db.execute("REPLACE INTO track VALUES(?,?,?,?)", (ns, key, ref, time.time()))
         v = f"[baseline stored: {len(lines_of(s))} lines, exactfold get {ref}]\n"
-        record(db, ns, "baseline", count(s), count(v))
+        record(db, ns, "baseline", source_cost, count(v))
         return v.encode()
     if args.key:
         key = digest((os.getcwd() + "\0" + args.key).encode())
@@ -606,12 +724,33 @@ def run(args, db, ns):
         if prev:
             try:
                 old = (prev[0], fetch(db, ns, prev[0]).decode())
-            except Problem:
+            except SnapshotUnavailable:
                 pass
+    if args.against:
+        old = (args.against, fetch(db, ns, args.against).decode())
+    if args.pointer is not None or args.symbol or args.outline:
+        if args.pointer is not None:
+            mode, out = json_selection(s, ref, args.pointer, args.budget, header=True)
+        else:
+            mode, out = python_selection(s, ref, args.symbol, args.related, args.budget)
+        a = count(s)
+        save(db, ns, ref, raw, a)
+        record(db, ns, mode, a, count(out))
+        return out.encode()
+    watch = bool(args.key or args.against)
+    if old and old[1] == s:
+        # The digest and the full text matched. No recompression or tokenizer startup.
+        a, b = _costs(db, ns, ref, raw)
+        if args.key:
+            now = time.time()
+            db.execute("UPDATE cache SET ts=? WHERE ns=? AND id=?", (now, ns, ref))
+            db.execute("UPDATE track SET ts=? WHERE ns=? AND k=?", (now, ns, key))
+        record(db, ns, "watch/unchanged", a, b)
+        return unchanged(ref).encode()
     scope = digest(os.getcwd().encode())
-    use_recent = not (
-        args.q or args.key or args.symbol or args.outline or args.independent
-    ) and bool(os.getenv("CODEX_THREAD_ID"))
+    use_recent = not (args.q or watch or args.independent) and bool(
+        os.getenv("CODEX_THREAD_ID")
+    )
     past = recent(db, ns, scope) if use_recent else []
     salt = hashlib.sha256(os.getenv("CODEX_THREAD_ID", "").encode()).digest()
     mode, v, a, b = render(
@@ -622,34 +761,46 @@ def run(args, db, ns):
         old=old,
         q=args.q,
         c=args.C,
-        outline=args.outline,
-        symbol=args.symbol,
     )
-    if mode == "raw" and use_recent:
-        remember(db, ns, scope, s, salt)
-    if mode != "raw" or args.key:
-        save(db, ns, ref, raw)
-    if args.key:
+    if watch:
         if not old:
             v = f"[no prior baseline; new baseline {ref}]\n" + v
-        elif old[1] == s:
-            v = f"[unchanged · exactfold get {ref}]\n"
-            mode = "unchanged"
         elif mode != "diff":
             v = (
                 f"[changed vs {old[0]}, {len(lines_of(old[1]))} → {len(lines_of(s))} lines; current view, no diff · exactfold get {ref}]\n"
                 + v
             )
         b = count(v)
+    if args.budget and b > args.budget:
+        v = preview(
+            s,
+            ref,
+            args.budget,
+            count,
+            CRITICAL,
+            q=args.q or (),
+            c=args.C,
+            old=old,
+            baseline_missing=watch and old is None,
+        )
+        mode = "preview"
+        b = count(v)
+    elif use_recent:
+        remember(db, ns, scope, s, mode, v, salt)
+    if mode != "raw" or watch:
+        save(db, ns, ref, raw, a)
+    if args.key:
         db.execute("REPLACE INTO track VALUES(?,?,?,?)", (ns, key, ref, time.time()))
-    record(db, ns, ("watch/" + mode) if args.key else mode, a, b)
+    record(db, ns, ("watch/" + mode) if watch else mode, a, b)
     return v.encode()
 
 
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(
-        description="exactfold [FILE|-] [-q TEXT [-C 2] | --baseline KEY | -k KEY | --outline | -s SYMBOL]  /  exactfold get ID [A:B | -q TEXT]  /  exactfold stats|purge|init"
+        prog="exactfold",
+        description="Fold repetitive text or view a recoverable, token-limited excerpt.",
+        usage="%(prog)s [FILE|-] [-b N] [-q TEXT | -k KEY | --baseline KEY | --against ID | --outline | -s NAME | --pointer PATH]\n       %(prog)s get ID [A:B | -q TEXT | --outline | -s NAME | --pointer PATH] [-b N]\n       %(prog)s init | stats [--all] [--json] | purge",
     )
     p.add_argument("--version", action="version", version=VERSION)
     g = p.add_mutually_exclusive_group()
@@ -660,8 +811,33 @@ def main():
         "--baseline", metavar="KEY", help="store original for -k, emit only a receipt"
     )
     g.add_argument("-k", "--key", help="diff against previous call with this label")
+    g.add_argument(
+        "--against",
+        metavar="ID",
+        help="compare to a fixed snapshot without advancing a key",
+    )
+    p.add_argument(
+        "-b",
+        "--budget",
+        metavar="N",
+        type=int,
+        help=f"opt into a bounded preview, minimum {MIN_BUDGET} text tokens",
+    )
+    g.add_argument(
+        "--pointer", metavar="PATH", help="read a JSON value, e.g. /items/0/name"
+    )
     g.add_argument("--outline", action="store_true", help="Python definitions")
-    g.add_argument("-s", "--symbol", help="Python symbol, including decorators")
+    g.add_argument(
+        "-s",
+        "--symbol",
+        action="append",
+        help="Python definition and decorators, repeat to select multiple",
+    )
+    p.add_argument(
+        "--related",
+        action="store_true",
+        help="include possible same-file references with -s",
+    )
     p.add_argument(
         "--all",
         action="store_true",
@@ -670,42 +846,65 @@ def main():
     p.add_argument(
         "--independent", action="store_true", help="do not compare with recent output"
     )
+    p.add_argument(
+        "--json", action="store_true", help="stats: machine-readable token ledger"
+    )
     p.add_argument("-C", type=int, default=2)
     p.add_argument("file", nargs="?", default="-")
     p.add_argument("id", nargs="?")
     p.add_argument("range", nargs="?")
     args = p.parse_intermixed_args()
     args.cmd = args.file if args.file in ("get", "stats", "purge", "init") else "view"
-    if args.all and args.cmd != "stats":
-        p.error("--all requires stats")
-    if args.independent and (args.key or args.baseline):
+    if args.budget is not None and (
+        args.budget < MIN_BUDGET or args.cmd not in ("view", "get")
+    ):
+        p.error(f"--budget is for text views and must be at least {MIN_BUDGET}")
+    if args.against is not None and not re.fullmatch(r"[a-f0-9]{16}", args.against):
+        p.error("--against requires a snapshot ID")
+    if (args.all or args.json) and args.cmd != "stats":
+        p.error("--all and --json require stats")
+    if args.related and not args.symbol:
+        p.error("--related requires -s")
+    if args.independent and (args.key or args.baseline or args.against):
         p.error("use either --independent or -k")
     if (
-        args.baseline == ""
-        or args.symbol == ""
+        (args.q and "" in args.q)
+        or args.baseline == ""
+        or (
+            args.symbol
+            and any(
+                not name or not all(part.isidentifier() for part in name.split("."))
+                for name in args.symbol
+            )
+        )
         or args.key == ""
         or args.C < 0
         or (args.cmd == "get") != bool(args.id)
-        or (args.range and args.q)
         or (
-            args.cmd != "view"
-            and (args.baseline or args.key or args.outline or args.symbol)
+            args.range
+            and (args.q or args.outline or args.symbol or args.pointer is not None)
         )
-        or (args.cmd in ("stats", "purge", "init") and args.q)
+        or (args.cmd != "view" and (args.baseline or args.key or args.against))
+        or (
+            args.cmd in ("stats", "purge", "init")
+            and (args.q or args.outline or args.symbol or args.pointer is not None)
+        )
     ):
         p.error("invalid argument combination")
     if args.cmd == "init":
         return init()
-    if args.cmd not in ("purge", "stats"):
-        encoder()
     if args.cmd == "view":
         # Read stdin before acquiring a write lock, even on a slow pipeline.
         args.raw = read_source(args.file)
         args.text = validate(args.raw)
+        if not (args.key or args.against):
+            encoder()
     db = connect()
-    with db:
-        result = run(args, db, namespace())
-    db.close()
+    try:
+        with db:
+            result = run(args, db, namespace())
+    finally:
+        db.close()
     sys.stdout.buffer.write(result)
 
 

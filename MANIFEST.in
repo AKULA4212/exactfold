@@ -1,0 +1,3 @@
+include README.ru.md
+include benchmark.py replay.py
+include test_*.py

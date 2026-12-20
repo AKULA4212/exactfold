@@ -138,6 +138,27 @@ class Views(unittest.TestCase):
             with self.assertRaises(ef.Problem):
                 ef.validate(raw)
 
+    def test_additional_credential_markers(self):
+        for line in [
+            b"github_" + b"pat_" + b"x" * 24,
+            b"Bearer " + b"a" * 16,
+            b"https://" + b"person:dummy" + b"@example.invalid/dir",
+            rb'{"\u0070assword":"dummy"}',
+            b"client-secret=dummy",
+            b"refresh_token: dummy",
+        ]:
+            with self.assertRaisesRegex(ef.Problem, "Possible credential"):
+                ef.validate(line)
+        self.assertIn("https:", ef.validate(b"https://example.invalid:8000/"))
+        self.assertIn("testing", ef.validate(rb'{"\u0074itle":"testing"}'))
+
+    def test_size_boundaries(self):
+        for good in ["аб" * 16000, "0" * 8192, "q\n" * 100000, "q\n" * 99999 + "end"]:
+            self.assertEqual(ef.validate(good.encode()), good)
+        for bad in ["аб" * 16384, "0" * 8193, "q\n" * 100000 + "end", "q\n" * 100001]:
+            with self.assertRaises(ef.Problem):
+                ef.validate(bad.encode())
+
     def test_cache_integrity(self):
         with (
             tempfile.TemporaryDirectory() as d,
@@ -186,6 +207,47 @@ class Views(unittest.TestCase):
         self.assertEqual(ef.numbered_runs(s), s)
 
 
+class RepeatChecks(unittest.TestCase):
+    def test_no_hidden_antecedents(self):
+        old = data(40)
+        text = old + data(60) + old + data(60)
+        view = ef.fold(text, [], b"salt")
+        lines = ef.lines_of(text)
+        hidden = set()
+        found = False
+        for match in re.finditer(r"\[L(\d+):(\d+) = L(\d+):(\d+)\]", view):
+            a, b, c, d = map(int, match.groups())
+            self.assertLess(d, a)
+            self.assertFalse(hidden.intersection(range(c, d + 1)))
+            self.assertEqual(lines[a - 1 : b], lines[c - 1 : d])
+            hidden.update(range(a, b + 1))
+            found = True
+        self.assertTrue(found)
+
+    def test_new_context_and_alert_survive(self):
+        old = data(30) + "ModuleNotFoundError: example\n" + data(50)
+        past = [ef.fingerprints(ef.lines_of(old), b"123")]
+        new = old.replace("station 13,", "station -450,")
+        v = ef.fold(new, past, b"123")
+        self.assertIn("ModuleNotFoundError: example", v)
+        self.assertIn("station -450,", v)
+        self.assertIn("identical to recent", v)
+        self.assertNotIn("identical to recent", ef.fold(new, past, b"other") or "")
+
+    def test_fingerprints_follow_actual_order_and_boundaries(self):
+        a, b, c = [x * 90 + "\n" for x in "ABC"]
+        original = a + b + a + c
+        v = "[header]\n" + a + b + "[omitted line]\n" + c
+        ids = ef.visible_fingerprints(original, "repeat", v, b"")
+        self.assertEqual(
+            ids,
+            ef.fingerprints([a, b], b"") + [b"\x00" * 16] + ef.fingerprints([c], b""),
+        )
+        self.assertEqual(
+            [], ef.visible_fingerprints(original, "prefix", "[header]\n", b"")
+        )
+
+
 class CLI(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -221,7 +283,11 @@ class CLI(unittest.TestCase):
         self.call("get", ref, status=2)
 
     def test_auto_and_explicit(self):
-        raw = data().encode()
+        # A word that varies per line prevents a numeric template on the first read.
+        raw = "".join(
+            f"{chr(65 + i % 26)} {line}"
+            for i, line in enumerate(data().splitlines(True))
+        ).encode()
         self.assertEqual(raw, self.call(raw=raw))
         self.assertIn(b"identical to recent", self.call(raw=raw))
         self.assertEqual(raw, self.call("--independent", raw=raw))
@@ -229,7 +295,7 @@ class CLI(unittest.TestCase):
         self.assertIn(b"baseline", v)
         self.assertIn(b"unchanged", self.call("-k", "test", raw=raw))
         self.assertIn(
-            b"+row 1:",
+            b"+B row 1:",
             self.call("-k", "test", raw=raw.replace(b"station 13,", b"station 16,")),
         )
 
