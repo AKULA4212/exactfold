@@ -1,0 +1,315 @@
+//! v1 snapshot format shared with ExactFold 0.2.x.
+use crate::{MAX, count};
+use anyhow::{Result, bail, ensure};
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, fs};
+
+pub const MISSING: &str = "Snapshot not found in this session or expired. Re-read the source.";
+pub const CORRUPT: &str = "Snapshot integrity error";
+pub type Fingerprint = [u8; 16];
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+pub fn digest(text: impl AsRef<[u8]>) -> String {
+    let bytes = Sha256::digest(text);
+    format!(
+        "{:016x}",
+        u64::from_be_bytes(bytes[..8].try_into().unwrap())
+    )
+}
+
+pub fn unchanged(id: &str) -> String {
+    format!("[unchanged · exactfold get {id}]\n")
+}
+
+fn private_db() -> Result<PathBuf> {
+    // SAFETY: geteuid has no preconditions or external side effects.
+    let uid = unsafe { libc::geteuid() };
+    let dir = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|x| !x.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+    ensure!(dir.is_absolute(), "No private runtime directory");
+    let state = dir.join("exactfold-v1");
+    for path in [&dir, &state] {
+        if path == &state
+            && let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+            "Unsafe runtime directory"
+        );
+    }
+    let file = state.join("views.sqlite");
+    if let Err(e) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&file)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    let meta = file.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0 && meta.nlink() == 1,
+        "Unsafe snapshot database"
+    );
+    Ok(file)
+}
+
+pub fn open() -> Result<Connection> {
+    let mut db = Connection::open_with_flags(
+        private_db()?,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch(
+        "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;",
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch("
+      CREATE TABLE IF NOT EXISTS cache(ns TEXT,id TEXT,ts REAL,raw BLOB,PRIMARY KEY(ns,id));
+      CREATE TABLE IF NOT EXISTS token_counts(ns TEXT,id TEXT,source INTEGER,receipt INTEGER,PRIMARY KEY(ns,id));
+      CREATE TRIGGER IF NOT EXISTS prune_costs AFTER DELETE ON cache
+      BEGIN DELETE FROM token_counts WHERE ns=OLD.ns AND id=OLD.id; END;
+      CREATE TABLE IF NOT EXISTS track(ns TEXT,k TEXT,id TEXT,ts REAL,PRIMARY KEY(ns,k));
+      CREATE TABLE IF NOT EXISTS recent(ns TEXT,scope TEXT,ts REAL,hashes BLOB);
+      CREATE TABLE IF NOT EXISTS metrics(ns TEXT,mode TEXT,calls INTEGER,src INTEGER,dst INTEGER,PRIMARY KEY(ns,mode));
+    ")?;
+    let t = now();
+    tx.execute("DELETE FROM cache WHERE ts<?", [t - 7200.])?;
+    tx.execute("DELETE FROM track WHERE ts<?", [t - 7200.])?;
+    tx.execute("DELETE FROM recent WHERE ts<?", [t - 900.])?;
+    // Even an unsuccessful read must leave expired rows deleted.
+    tx.commit()?;
+    Ok(db)
+}
+
+pub struct Store<'a> {
+    pub db: &'a Connection,
+    pub ns: String,
+}
+
+impl Store<'_> {
+    pub fn purge(&self) -> Result<String> {
+        for name in ["track", "cache", "token_counts", "metrics", "recent"] {
+            self.db
+                .execute(&format!("DELETE FROM {name} WHERE ns=?"), [&self.ns])?;
+        }
+        Ok("Cleared this session.\n".to_owned())
+    }
+
+    pub fn fetch(&self, id: &str) -> Result<Option<String>> {
+        let blob: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT raw FROM cache WHERE ns=? AND id=?",
+                params![self.ns, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(blob) = blob else {
+            return Ok(None);
+        };
+        let mut decoder = Decompress::new(true);
+        let mut raw = vec![0; MAX + 1];
+        let status = decoder.decompress(&blob, &mut raw, FlushDecompress::Finish);
+        ensure!(
+            matches!(status, Ok(Status::StreamEnd))
+                && decoder.total_in() == blob.len() as u64
+                && decoder.total_out() <= MAX as u64,
+            CORRUPT
+        );
+        raw.truncate(decoder.total_out() as usize);
+        ensure!(digest(&raw) == id, CORRUPT);
+        let Ok(s) = String::from_utf8(raw) else {
+            bail!(CORRUPT)
+        };
+        Ok(Some(s))
+    }
+
+    pub fn require(&self, id: &str) -> Result<String> {
+        self.fetch(id)?.ok_or_else(|| anyhow::anyhow!(MISSING))
+    }
+
+    pub fn save(&self, id: &str, s: &str, source: usize) -> Result<()> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(s.as_bytes())?;
+        let raw = encoder.finish()?;
+        self.db.execute(
+            "REPLACE INTO cache VALUES(?,?,?,?)",
+            params![self.ns, id, now(), raw],
+        )?;
+        self.db.execute(
+            "REPLACE INTO token_counts VALUES(?,?,?,?)",
+            params![self.ns, id, source as i64, count(&unchanged(id)) as i64],
+        )?;
+        self.db.execute(
+            "DELETE FROM cache WHERE rowid IN (SELECT rowid FROM
+            (SELECT rowid,sum(length(raw)) OVER (ORDER BY ts DESC,rowid DESC) AS bytes,
+             row_number() OVER (ORDER BY ts DESC,rowid DESC) AS n FROM cache)
+             WHERE bytes>33554432 OR n>256)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    // Only after decompression, complete input consumption and digest verification.
+    pub fn costs(&self, id: &str, s: &str) -> Result<(usize, usize)> {
+        if let Some(pair) = self
+            .db
+            .query_row(
+                "SELECT source,receipt FROM token_counts WHERE ns=? AND id=?",
+                params![self.ns, id],
+                |r| Ok((r.get::<_, u32>(0)? as usize, r.get::<_, u32>(1)? as usize)),
+            )
+            .optional()?
+        {
+            return Ok(pair);
+        }
+        let pair = (count(s), count(&unchanged(id)));
+        self.db.execute(
+            "REPLACE INTO token_counts VALUES(?,?,?,?)",
+            params![self.ns, id, pair.0 as i64, pair.1 as i64],
+        )?;
+        Ok(pair)
+    }
+
+    pub fn track(&self, k: &str, id: &str, refresh: bool) -> Result<()> {
+        let t = now();
+        if refresh {
+            self.db.execute(
+                "UPDATE cache SET ts=? WHERE ns=? AND id=?",
+                params![t, self.ns, id],
+            )?;
+        }
+        self.db.execute(
+            "REPLACE INTO track VALUES(?,?,?,?)",
+            params![self.ns, k, id, t],
+        )?;
+        Ok(())
+    }
+
+    pub fn previous(&self, k: &str) -> Result<Option<(String, String)>> {
+        let id: Option<String> = self
+            .db
+            .query_row(
+                "SELECT id FROM track WHERE ns=? AND k=?",
+                params![self.ns, k],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id
+            && let Some(s) = self.fetch(&id)?
+        {
+            return Ok(Some((id, s)));
+        }
+        Ok(None)
+    }
+
+    pub fn record(&self, mode: &str, a: usize, b: usize) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO metrics VALUES(?,?,1,?,?) ON CONFLICT(ns,mode) DO UPDATE SET
+                 calls=calls+1,src=src+excluded.src,dst=dst+excluded.dst",
+            params![self.ns, mode, a as i64, b as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn recent(&self, scope: &str) -> Result<Vec<Vec<Fingerprint>>> {
+        let mut q = self.db.prepare(
+            "SELECT hashes FROM recent WHERE ns=? AND scope=? ORDER BY rowid DESC LIMIT 24",
+        )?;
+        let data = q.query_map(params![self.ns, scope], |row| {
+            let hashes: Vec<u8> = row.get(0)?;
+            Ok(hashes.as_chunks::<16>().0.to_vec())
+        })?;
+        Ok(data.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remember(&self, scope: &str, items: &[Fingerprint]) -> Result<()> {
+        if !items.is_empty() {
+            self.db.execute(
+                "INSERT INTO recent VALUES(?,?,?,?)",
+                params![self.ns, scope, now(), items.as_flattened()],
+            )?;
+            self.db.execute("DELETE FROM recent WHERE rowid IN (SELECT rowid FROM recent ORDER BY rowid DESC LIMIT -1 OFFSET 128)",[])?;
+        }
+        Ok(())
+    }
+
+    pub fn report(&self, all: bool, json: bool) -> Result<String> {
+        let mut stmt=self.db.prepare("SELECT mode,sum(calls),sum(src),sum(dst) FROM metrics WHERE ns=? OR ? GROUP BY mode ORDER BY mode")?;
+        let mut query = stmt.query(params![self.ns, all])?;
+        let mut result = String::from("o200k_base | calls | source | shown (incl. reads)\n");
+        let (mut calls, mut source, mut shown, mut reads, mut direct) =
+            (0i64, 0i64, 0i64, 0i64, 0i64);
+        let mut modes = Vec::new();
+        while let Some(row) = query.next()? {
+            let mode: String = row.get(0)?;
+            let (n, a, b): (i64, i64, i64) = (row.get(1)?, row.get(2)?, row.get(3)?);
+            calls += n;
+            source += a;
+            shown += b;
+            if mode == "read" {
+                reads = b;
+            }
+            if !matches!(
+                mode.as_str(),
+                "read"
+                    | "baseline"
+                    | "matches"
+                    | "preview"
+                    | "python subset"
+                    | "python outline"
+                    | "JSON selection"
+            ) && !mode.starts_with("watch/")
+            {
+                direct += a - b;
+            }
+            writeln!(result, "{mode} {n} {a} {b}")?;
+            let label = serde_json::to_string(&mode)?;
+            modes.push(format!(
+                r#"{label}: {{"calls": {n}, "shown": {b}, "source": {a}}}"#
+            ));
+        }
+        let delta = source - shown;
+        if json {
+            let modes = modes.join(", ");
+            return Ok(format!(
+                r#"{{"encoding": "o200k_base", "modes": {{{modes}}}, "totals": {{"calls": {calls}, "delta": {delta}, "ordinary_filter_delta": {direct}, "read_tokens": {reads}, "shown": {shown}, "source": {source}}}}}
+"#
+            ));
+        }
+        writeln!(
+            result,
+            "Full input minus emitted text: {delta} tokens (includes {reads} restored)."
+        )?;
+        writeln!(
+            result,
+            "Ordinary filter alone, before restores: {direct} tokens."
+        )?;
+        result.push_str("Text estimates only. Excludes command cost, caching and model replies.\n");
+        Ok(result)
+    }
+}

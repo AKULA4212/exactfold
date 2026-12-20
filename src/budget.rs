@@ -1,0 +1,251 @@
+//! Explicit bounded views. A preview is an excerpt, never a full diff or
+//! complete summary. Count the entire final string including recovery details.
+use crate::{
+    Row, count, diff, json, lines,
+    rank::{self, Ranking},
+    text::{critical, query_offset},
+};
+use anyhow::{Result, ensure};
+
+pub const MIN: usize = 80;
+
+pub struct Options<'a> {
+    pub terms: &'a [String],
+    pub context: usize,
+    pub first: usize,
+    pub old: Option<(&'a str, &'a str)>,
+    pub missing: bool,
+    pub outline: Option<&'a str>,
+    pub spans: Option<&'a [(usize, usize)]>,
+    pub note: &'a str,
+    pub structured: bool,
+}
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            terms: &[],
+            context: 2,
+            first: 1,
+            old: None,
+            missing: false,
+            outline: None,
+            spans: None,
+            note: "",
+            structured: true,
+        }
+    }
+}
+
+struct Item {
+    index: usize,
+    text: String,
+    clipped: bool,
+    hit: bool,
+    alert: bool,
+}
+
+fn header(kept: &[Item], ranked: &Ranking, id: &str, scope: &str, query: bool) -> String {
+    let mut fields = vec![format!("preview {}/{}", kept.len(), ranked.marks.len())];
+    if !scope.is_empty() {
+        fields.push(scope.to_owned());
+    }
+    if query {
+        fields.push(format!(
+            "hits {}/{}",
+            kept.iter().filter(|x| x.hit).count(),
+            ranked.hits
+        ));
+    }
+    if ranked.alerts > 0 {
+        fields.push(format!(
+            "alerts {}/{}",
+            kept.iter().filter(|x| x.alert).count(),
+            ranked.alerts
+        ));
+    }
+    let clipped = kept.iter().filter(|x| x.clipped).count();
+    if clipped > 0 {
+        fields.push(format!("clipped {clipped}"));
+    }
+    fields.push(format!("exactfold get {id}"));
+    format!("[{}]\n", fields.join(" · "))
+}
+
+fn fragment(text: &str, pivot: usize, limit: usize) -> String {
+    // Keep an index of UTF-8 boundaries. Never cut into a code point.
+    let mut starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+    let n = starts.len();
+    starts.push(text.len());
+    let pivot = pivot.min(n.saturating_sub(1));
+    let (mut low, mut high, mut best) = (0, n.min(limit.saturating_mul(8)), String::new());
+    while low < high {
+        let size = (low + high).div_ceil(2);
+        let i = pivot.saturating_sub(size / 4).min(n - size);
+        let mut part = String::new();
+        if i != 0 {
+            part.push('…');
+        }
+        part.push_str(&text[starts[i]..starts[i + size]]);
+        if i + size < n {
+            part.push('…');
+        }
+        if count(&part) <= limit {
+            low = size;
+            best = part;
+        } else {
+            high = size - 1;
+        }
+    }
+    best
+}
+
+fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) -> Result<String> {
+    let terms = opts.terms;
+    let changed = opts.old.is_some();
+    let ranked = rank::rank(rows, terms, opts.context, changed);
+    let build = |items: &[Item]| {
+        let mut text = header(items, &ranked, id, scope, !terms.is_empty());
+        let mut ordered = items.iter().collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|r| r.index);
+        for item in ordered {
+            text.push_str(&item.text);
+        }
+        text
+    };
+    let room = limit.saturating_sub(count(&build(&[])));
+    ensure!(room > 0, "Budget cannot fit the retrieval header");
+    let important = ranked.marks.iter().filter(|m| m.important()).count();
+    let target = 10.max(room / important.clamp(1, 3));
+    let mut items = Vec::new();
+    let mut spent = 0;
+    let mut skipped = 0;
+    for &i in &ranked.order {
+        let row = &rows[i];
+        let mark = ranked.marks[i];
+        let plain = row.text.strip_suffix('\n').unwrap_or(&row.text);
+        let plain = plain.strip_suffix('\r').unwrap_or(plain);
+        let prefix = format!("{}|", row.label);
+        let mut cap = 12.max(room.saturating_sub(4));
+        if row.mate.is_some() {
+            cap = cap.min(10.max(room.saturating_sub(5) / 2));
+        } else if important > 1 && mark.important() {
+            cap = cap.min(16.max(target));
+        }
+        let mut text = format!("{prefix}{plain}\n");
+        let oversized = plain.chars().count() > cap.saturating_mul(8) || count(&text) > cap;
+        if oversized {
+            let pivot = if let Some(other) = row.mate
+                && terms.is_empty()
+            {
+                diff::first_difference(&row.text, &rows[other].text)
+            } else {
+                let offset = mark.hit.or(mark.alert).unwrap_or(0);
+                row.text[..offset].chars().count()
+            };
+            let part = fragment(plain, pivot, 4.max(cap.saturating_sub(count(&prefix) + 2)));
+            if part.is_empty() {
+                continue;
+            }
+            text = format!("{prefix}{part}\n");
+        }
+        let cost = count(&text);
+        if !items.is_empty() && spent + cost > room.saturating_add(2) && !changed {
+            skipped += 1;
+            if skipped >= 16 || room.saturating_sub(spent) < 5 {
+                break;
+            }
+            continue;
+        }
+        spent += cost;
+        let body = &text[prefix.len()..];
+        let hit = mark.hit.is_some() && (!oversized || query_offset(body, terms).is_some());
+        let alert = mark.alert.is_some() && (!oversized || critical(body).is_some());
+        items.push(Item {
+            index: i,
+            text,
+            clipped: oversized,
+            hit,
+            alert,
+        });
+        if spent > room.saturating_add(8) {
+            break;
+        }
+    }
+    let full = build(&items);
+    if count(&full) <= limit {
+        return Ok(full);
+    }
+    let (mut low, mut high) = (0, items.len().saturating_sub(1));
+    while low < high {
+        let n = (low + high).div_ceil(2);
+        if count(&build(&items[..n])) <= limit {
+            low = n;
+        } else {
+            high = n - 1;
+        }
+    }
+    Ok(build(&items[..low]))
+}
+
+pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String> {
+    ensure!(limit >= MIN, "--budget must be at least {MIN}");
+    let mut scope = String::new();
+    let mut pointers = false;
+    let rows = if let Some((old_id, before)) = opts.old {
+        scope = format!("changes -{old_id} +current");
+        diff::rows(before, s)
+    } else if let Some(outline) = opts.outline {
+        scope = "outline".into();
+        outline
+            .split_inclusive('\n')
+            .enumerate()
+            .map(|(i, x)| Row::new(format!("~{}", i + 1), x))
+            .collect()
+    } else if let Some(ranges) = opts.spans {
+        scope = "definition excerpt".into();
+        let data = lines(s);
+        let mut rows = Vec::new();
+        let mut last = 0;
+        for &(a, b) in ranges {
+            let start = last.max(a - 1);
+            rows.extend((start..b).map(|i| Row::new((i + 1).to_string(), data[i])));
+            last = last.max(b);
+        }
+        rows
+    } else {
+        let data = if opts.structured && opts.terms.is_empty() && opts.first == 1 {
+            json::rows(s)
+        } else {
+            None
+        };
+        let views = if let Some(items) = data {
+            scope = "JSON --pointer".into();
+            pointers = true;
+            items
+        } else {
+            s.split_inclusive('\n')
+                .enumerate()
+                .map(|(i, x)| Row::new((i + opts.first).to_string(), x))
+                .collect()
+        };
+        if opts.missing {
+            scope = format!("no prior baseline {scope}").trim_end().to_owned();
+        }
+        views
+    };
+    scope.push_str(opts.note);
+    let result = excerpt(&rows, id, limit, &scope, &opts)?;
+    if pointers && result.bytes().filter(|&b| b == b'\n').count() == 1 {
+        return preview(
+            s,
+            id,
+            limit,
+            Options {
+                structured: false,
+                ..opts
+            },
+        );
+    }
+    ensure!(count(&result) <= limit, "Budget exceeded");
+    Ok(result)
+}
