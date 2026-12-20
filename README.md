@@ -2,9 +2,13 @@
 
 **Read the change. Retrieve the exact original when you need it.**
 
-[Install](#install) · [Examples](#choose-a-view) · [Benchmarks](#measured-examples) · [Русский](README.ru.md)
+[Install](#install) · [Examples](#choose-a-view) · [Performance](BENCHMARKS.md) · [Русский](README.ru.md)
 
-ExactFold is a Linux CLI for developers and coding agents working with noisy terminal output. Compare two reports, look inside a large JSON response or read a Python definition. The CLI counts the text it emits, including recovery instructions. Original bytes stay in a temporary local cache.
+ExactFold is a local Rust CLI for developers and coding agents. It folds repeated terminal output, compares snapshots, and selects JSON values or Python definitions. Every shortened view includes a way back to the original bytes. An optional token cap produces an explicitly partial preview.
+
+**0.3.0 for Linux x86-64** ships as one static executable. The tokenizer is built in. There is no Python runtime, network call, or background process. On two private replays of 798 tool outputs, the new CLI produced the same bytes as 0.2.1 in ordinary mode. [See timings, token counts and limits](BENCHMARKS.md).
+
+### What changed on line 400?
 
 ```bash
 seq 1 800 | exactfold --baseline example
@@ -35,20 +39,34 @@ The two IDs address the new and old snapshots in your session. They expire. Use 
 
 ## Install
 
-Linux, Python 3.10+ and a private runtime directory are required. With [uv](https://docs.astral.sh/uv/), install the [release wheel](https://github.com/AKULA4212/exactfold/releases/tag/v0.2.1) and initialize its tokenizer.
+Download the [Linux x86-64 release](https://github.com/AKULA4212/exactfold/releases/tag/v0.3.0). The commands below verify the archive against the published checksum and install the executable in `~/.local/bin`. This replaces any previous command at that path.
 
 ```bash
-uv tool install https://github.com/AKULA4212/exactfold/releases/download/v0.2.1/exactfold-0.2.1-py3-none-any.whl
-exactfold init
-exactfold --version
+(
+  set -eu
+  cd "$(mktemp -d)"
+  base=https://github.com/AKULA4212/exactfold/releases/download/v0.3.0
+  file=exactfold-0.3.0-linux-x86_64.tar.gz
+  curl -fsSLO "$base/$file"
+  curl -fsSLO "$base/SHA256SUMS"
+  sha256sum --check SHA256SUMS
+  tar -xzf "$file"
+  install -Dm755 exactfold-0.3.0-linux-x86_64/exactfold "$HOME/.local/bin/exactfold"
+)
+"$HOME/.local/bin/exactfold" --version
 ```
 
-To replace an older uv installation, add `--force` after `install`. From a checkout, use `uv tool install .` or `python -m pip install .` in a virtual environment. Run `exactfold init` once to download the public **o200k_base** encoding. Filtering, search and recall then run offline. No model calls, daemon, shell hooks or chat-history edits.
+Add `~/.local/bin` to your `PATH` if needed. The command should print `0.3.0`. A private runtime directory is needed for snapshots. `exactfold init` is now a local self-check. Existing 0.2.1 snapshots still work within their original session and expiry window.
+
+**From source** with recent stable Rust and a C compiler for bundled SQLite, run `cargo build --release --locked` or `cargo install --locked --path .`. The Rust executable lives under `target/release/exactfold` with the default Cargo configuration. [Build notes and third-party notices](BUILD.md).
+
+The Python 0.2.1 implementation remains here for regression tests and benchmarks. Installing this checkout with `pip` or `uv tool install .` selects that reference version. The [last Python wheel](https://github.com/AKULA4212/exactfold/releases/tag/v0.2.1) is still available.
 
 ## Choose a view
 
 | Goal | Command | Result |
 |---|---|---|
+| Count without storing | `exactfold --count FILE` | Number of ordinary o200k_base text tokens, with no snapshot or ledger write |
 | Inspect repetitive text | `exactfold service.log` | Smallest qualifying view or original bytes |
 | Follow a report | `exactfold -k build report.txt` | First view, then a diff, a change notice or an unchanged receipt |
 | Start with a checkpoint | `exactfold --baseline build report.txt` | A receipt, without printing the report |
@@ -109,7 +127,7 @@ Line ranges are one-based and inclusive. Searches are case-insensitive literal O
 
 ## Measured examples
 
-Run `python benchmark.py` from a checkout. All numbers are **o200k_base text tokens** for generated inputs. Headers and IDs count. The final column adds one full read to each transformed view. A watch measures the second call. The initial checkpoint, shell commands, model responses and tool envelopes have separate costs.
+Run `.venv/bin/python benchmark.py` with the Python reference environment below from a checkout. All numbers are **o200k_base text tokens** for generated inputs. Headers and IDs count. The final column adds one full read to each transformed view. A watch measures the second call. The initial checkpoint, shell commands, model responses and tool envelopes have separate costs.
 
 | Fixture | Input | Emitted | With a full read |
 |---|---:|---:|---:|
@@ -128,7 +146,7 @@ The last two views intentionally select subsets. A precise `rg`, `sed`, `jq` or 
 
 ### What can a preview miss?
 
-`python benchmark.py --quality` checks exact strings across 40 generated logs at a 200-token cap. Each has a failure, a preceding clue, a rare record, a numeric spike and a randomly selected ordinary line. The final method knows the search terms in advance.
+`.venv/bin/python benchmark.py --quality` checks exact strings across 40 generated logs at a 200-token cap. Each has a failure, a preceding clue, a rare record, a numeric spike and a randomly selected ordinary line. The final method knows the search terms in advance.
 
 | Method | Failure | Preceding clue | Rare row | Spike | Ordinary line |
 |---|---:|---:|---:|---:|---:|
@@ -140,16 +158,22 @@ These controlled fixtures exercise known patterns. An unremarkable line can be t
 
 ## Test on your own workload
 
+The Rust tests work independently. To cross-check the 0.2.1 suite, use the Python reference in a virtual environment. Only its initialization downloads the reference vocabulary.
+
 ```bash
+cargo test --locked --release
+cargo build --locked --release --example parity
+cargo build --locked --release
 uv venv
 uv pip install .
 .venv/bin/exactfold init
-.venv/bin/python -m unittest -q
-.venv/bin/python benchmark.py
-.venv/bin/python benchmark.py --quality
-.venv/bin/python replay.py /path/to/rollout.jsonl
-.venv/bin/python replay.py --independent /path/to/rollout.jsonl
+.venv/bin/python parity.py target/release/exactfold target/release/examples/parity
+.venv/bin/python bench_cli.py .venv/bin/exactfold target/release/exactfold
 ```
+
+Use `.venv/bin/python compare.py .venv/bin/exactfold target/release/exactfold /path/to/rollout.jsonl` to launch both programs on each text output from one local session. Use only a trusted checkout and approved local data. The comparison temporarily stores private copies in isolated runtime directories and prints aggregate counts. Omit sensitive sessions.
+
+For a faster simulation without launching subprocesses, run `.venv/bin/python replay.py /path/to/rollout.jsonl` with the reference implementation.
 
 Optional replay reads only the supplied Codex JSONL files and prints aggregates. It never runs recorded commands. It models what would have happened if supported text outputs passed through the filter. Each file has one working directory. Compaction resets recent matches. Non-text items and rejected inputs are excluded.
 
@@ -172,6 +196,8 @@ Optional replay reads only the supplied Codex JSONL files and prints aggregates.
 * The private, user-owned runtime directory is `$XDG_RUNTIME_DIR` or `/run/user/UID`. Without one, run `export XDG_RUNTIME_DIR="$(mktemp -d)"` in a dedicated shell. Keep it for that session.
 * Compressed SQLite snapshots under `exactfold-v1` are unencrypted. They expire after two hours, with cleanup on subsequent database use. The global limits are 256 snapshots and 32 MiB of compressed snapshot data. Earlier eviction is possible. Keep your own originals.
 * Namespaces use `CODEX_THREAD_ID` when present. Otherwise invocations share a local namespace. Other programs under the same login can access it. Use `./stats` etc. for files named like subcommands.
-* Tokenizer cache location is `$XDG_CACHE_HOME/exactfold/encoding` or `~/.cache/exactfold/encoding`. Uninstall a uv installation with `uv tool uninstall exactfold`.
+* The Rust executable embeds o200k_base. `--count` and `init` can run without a snapshot directory. No hooks are installed and no existing conversation is rewritten.
+* Python navigation uses the Ruff parser and static names. Invalid or extremely nested input can be refused. JSON navigation rejects duplicate keys, invalid escapes and nesting beyond 256 levels. Use the original file if a parser rejects the input.
+* For the manual install above, remove the executable with `rm "$HOME/.local/bin/exactfold"`. Run `exactfold purge` first if you want to delete only the current session’s snapshots and counters.
 
-Inspired by [RTK](https://github.com/rtk-ai/rtk), [Context Mode](https://github.com/mksglu/context-mode), [Headroom](https://github.com/headroomlabs-ai/headroom) and [Capsule](https://github.com/hakiyaka/capsule). Built with Python's standard library and [tiktoken](https://github.com/openai/tiktoken).
+Inspired by [RTK](https://github.com/rtk-ai/rtk), [Context Mode](https://github.com/mksglu/context-mode), [Headroom](https://github.com/headroomlabs-ai/headroom) and [Capsule](https://github.com/hakiyaka/capsule). The Rust build uses the [Ruff](https://github.com/astral-sh/ruff) Python parser and the [o200k_base vocabulary](https://github.com/openai/tiktoken) packaged by [rust-tiktoken](https://github.com/goliajp/rust-tiktoken).

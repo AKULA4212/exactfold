@@ -1,0 +1,276 @@
+{
+  "version": "0.3.0",
+  "binary_sha256": "8293a7305f9ecd3ddc57129f3e36b8c182a1ee50a2ee5ab944e5f76a87a550a3",
+  "encoding": "o200k_base",
+  "private_replays": [
+    {
+      "totals": {
+        "calls": 556,
+        "source": 256290,
+        "identical": 556,
+        "reference_shown": 249397,
+        "candidate_shown": 249397,
+        "restores_verified": 124,
+        "compactions": 2
+      },
+      "budget": null,
+      "reference": {
+        "version": "0.2.1",
+        "calls": 556,
+        "median_ms": 268.961,
+        "p95_ms": 312.926,
+        "seconds": 150.275
+      },
+      "candidate": {
+        "version": "0.3.0",
+        "calls": 556,
+        "median_ms": 3.332,
+        "p95_ms": 4.847,
+        "seconds": 1.776
+      },
+      "elapsed_ratio": 84.6,
+      "median_ratio": 80.73
+    },
+    {
+      "totals": {
+        "calls": 242,
+        "source": 135251,
+        "identical": 242,
+        "reference_shown": 127398,
+        "candidate_shown": 127398,
+        "restores_verified": 62,
+        "compactions": 2,
+        "excluded": 1
+      },
+      "budget": null,
+      "reference": {
+        "version": "0.2.1",
+        "calls": 242,
+        "median_ms": 262.077,
+        "p95_ms": 315.265,
+        "seconds": 64.196
+      },
+      "candidate": {
+        "version": "0.3.0",
+        "calls": 242,
+        "median_ms": 3.371,
+        "p95_ms": 6.759,
+        "seconds": 0.832
+      },
+      "elapsed_ratio": 77.14,
+      "median_ratio": 77.75
+    },
+    {
+      "totals": {
+        "calls": 556,
+        "source": 256290,
+        "restores_verified": 440,
+        "identical": 556,
+        "reference_shown": 144217,
+        "candidate_shown": 144217,
+        "compactions": 2
+      },
+      "budget": 400,
+      "reference": {
+        "version": "0.2.1",
+        "calls": 556,
+        "median_ms": 260.247,
+        "p95_ms": 355.672,
+        "seconds": 151.145
+      },
+      "candidate": {
+        "version": "0.3.0",
+        "calls": 556,
+        "median_ms": 4.013,
+        "p95_ms": 6.431,
+        "seconds": 2.223
+      },
+      "elapsed_ratio": 67.98,
+      "median_ratio": 64.85
+    },
+    {
+      "totals": {
+        "calls": 242,
+        "source": 135251,
+        "identical": 242,
+        "reference_shown": 55903,
+        "candidate_shown": 55903,
+        "restores_verified": 190,
+        "compactions": 2,
+        "excluded": 1
+      },
+      "budget": 400,
+      "reference": {
+        "version": "0.2.1",
+        "calls": 242,
+        "median_ms": 266.217,
+        "p95_ms": 295.996,
+        "seconds": 64.821
+      },
+      "candidate": {
+        "version": "0.3.0",
+        "calls": 242,
+        "median_ms": 4.204,
+        "p95_ms": 8.274,
+        "seconds": 1.04
+      },
+      "elapsed_ratio": 62.33,
+      "median_ratio": 63.32
+    }
+  ],
+  "paired_cli": {
+    "reference": "0.2.1",
+    "candidate": "0.3.0",
+    "pairs": 10,
+    "tasks": [
+      {
+        "task": "Python definition",
+        "bytes": 31994,
+        "source": 8329,
+        "shown": 319,
+        "setup_receipt": null,
+        "old_ms": 296.08,
+        "new_ms": 13.515,
+        "ratio": 21.91
+      },
+      {
+        "task": "Python outline",
+        "bytes": 31994,
+        "source": 8329,
+        "shown": 288,
+        "setup_receipt": null,
+        "old_ms": 289.734,
+        "new_ms": 12.867,
+        "ratio": 22.52
+      },
+      {
+        "task": "Git revision comparison",
+        "bytes": 31994,
+        "source": 8329,
+        "shown": 569,
+        "setup_receipt": 22,
+        "old_ms": 282.88,
+        "new_ms": 12.795,
+        "ratio": 22.11
+      },
+      {
+        "task": "Test log preview",
+        "bytes": 9066,
+        "source": 2107,
+        "shown": 196,
+        "setup_receipt": null,
+        "old_ms": 277.522,
+        "new_ms": 6.249,
+        "ratio": 44.41
+      },
+      {
+        "task": "Test log query",
+        "bytes": 9066,
+        "source": 2107,
+        "shown": 98,
+        "setup_receipt": null,
+        "old_ms": 270.035,
+        "new_ms": 3.817,
+        "ratio": 70.75
+      },
+      {
+        "task": "Package list",
+        "bytes": 32836,
+        "source": 20537,
+        "shown": 20537,
+        "setup_receipt": null,
+        "old_ms": 289.315,
+        "new_ms": 7.006,
+        "ratio": 41.3
+      },
+      {
+        "task": "Package preview",
+        "bytes": 32836,
+        "source": 20537,
+        "shown": 396,
+        "setup_receipt": null,
+        "old_ms": 293.511,
+        "new_ms": 9.079,
+        "ratio": 32.33
+      },
+      {
+        "task": "Unchanged packages",
+        "bytes": 32836,
+        "source": 20537,
+        "shown": 18,
+        "setup_receipt": 23,
+        "old_ms": 36.983,
+        "new_ms": 3.485,
+        "ratio": 10.61
+      },
+      {
+        "task": "Full package recall",
+        "bytes": 32836,
+        "source": 0,
+        "shown": 20537,
+        "setup_receipt": 23,
+        "old_ms": 30.443,
+        "new_ms": 1.706,
+        "ratio": 17.85
+      },
+      {
+        "task": "Cargo JSON pointer",
+        "bytes": 6629,
+        "source": 1912,
+        "shown": 23,
+        "setup_receipt": null,
+        "old_ms": 255.252,
+        "new_ms": 3.813,
+        "ratio": 66.94
+      },
+      {
+        "task": "Synthetic unchanged 12k",
+        "bytes": 868341,
+        "source": 250923,
+        "shown": 18,
+        "setup_receipt": 23,
+        "old_ms": 113.419,
+        "new_ms": 7.208,
+        "ratio": 15.74
+      },
+      {
+        "task": "Synthetic changes 12k",
+        "bytes": 868342,
+        "source": 250923,
+        "shown": 309,
+        "setup_receipt": 23,
+        "old_ms": 396.986,
+        "new_ms": 14.718,
+        "ratio": 26.97
+      },
+      {
+        "task": "Synthetic recall 12k",
+        "bytes": 868341,
+        "source": 0,
+        "shown": 250923,
+        "setup_receipt": 23,
+        "old_ms": 35.863,
+        "new_ms": 3.439,
+        "ratio": 10.43
+      }
+    ]
+  },
+  "median_maxrss_kib": {
+    "python": [
+      106652,
+      9788
+    ],
+    "packages": [
+      106000,
+      9828
+    ],
+    "small": [
+      105304,
+      8336
+    ],
+    "test preview": [
+      106072,
+      10108
+    ]
+  }
+}
