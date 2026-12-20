@@ -43,6 +43,14 @@ def examples():
         "amount=130000 ", "amount=130001 "
     )
     yield "sparse", updated, {"old": (digest(large.encode()), large)}, "amount=130001 "
+    packed = json.dumps(
+        [{"worker_id": n, "active": True, "region": "EU"} for n in range(12000)],
+        separators=(",", ":"),
+    )
+    changed = packed.replace(
+        '"worker_id":7321,"active":true', '"worker_id":7321,"active":false'
+    )
+    yield "single-line", changed, {"old": (digest(packed.encode()), packed)}, "false"
     code = "".join(f"def calc_{i}(x):\n    return x * {i}\n\n" for i in range(50))
     yield "symbol", code, {"symbol": "calc_29"}, "return x * 29"
     yield "search", rows, {"q": ["slot=686"], "c": 1}, "slot=686"
@@ -57,6 +65,10 @@ def run():
             raise ValueError(f"{name} example lost its check value")
         if name == "sparse" and "amount=-26 " not in out:
             raise ValueError("first sparse edit missing")
+        if name == "single-line" and (
+            mode != "inline diff" or "true" not in out or "7321" not in out
+        ):
+            raise ValueError("one side of the change is missing")
         extra = a if mode != "raw" else 0
         print(f"{name:12} {mode:17} {a:6} {b:7} {a - b:7} {b + extra:12}")
 

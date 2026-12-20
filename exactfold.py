@@ -15,14 +15,14 @@ import zlib
 from functools import lru_cache
 from pathlib import Path
 
-from _exactfold_budget import MIN_BUDGET, preview
-from _exactfold_diff import delta, lines_of
+from _exactfold_budget import MIN_BUDGET, preview, terminal_summaries
+from _exactfold_diff import delta, inline_delta, lines_of
 from _exactfold_formats import json_candidates, json_view, numeric_rows, pointer_value
 from _exactfold_python import SourceError, source_view
 
 __all__ = ["count", "delta", "digest", "entry", "json_view", "render"]
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 MAX = 4 * 1024 * 1024
 TTL = 7200
 
@@ -328,6 +328,10 @@ def _repeated_ranges(ids, previous, lines):
                 seen[key].append((past, offset))
     hidden = bytearray(n)
     protected = bytearray(bool(CRITICAL.search(s)) for s in lines)
+    # A repeated transcript must still tell the reader how the run ended.
+    start = max(0, len(lines) - 32)
+    for position in terminal_summaries([("1", row) for row in lines[start:]]):
+        protected[start + position] = 1
     i = 0
     while i < n:
         if protected[i]:
@@ -502,8 +506,12 @@ def render(
             best = (mode, v, a, b)
 
     if old:
+        consider("inline diff", inline_delta(old[1], s, old[0]))
+        # A unified diff of two single lines would repeat both entire inputs.
+        if best[0] == "inline diff" and "\n" not in s.removesuffix("\n"):
+            return best
         consider("diff", delta(old[1], s, old[0]))
-        if best[0] == "diff":
+        if best[0] in ("diff", "inline diff"):
             return best
     if s.lstrip().startswith(("[", "{")):
         got_json = False
@@ -765,7 +773,7 @@ def run(args, db, ns):
     if watch:
         if not old:
             v = f"[no prior baseline; new baseline {ref}]\n" + v
-        elif mode != "diff":
+        elif mode not in ("diff", "inline diff"):
             v = (
                 f"[changed vs {old[0]}, {len(lines_of(old[1]))} → {len(lines_of(s))} lines; current view, no diff · exactfold get {ref}]\n"
                 + v

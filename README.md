@@ -35,10 +35,10 @@ The two IDs address the new and old snapshots in your session. They expire. Use 
 
 ## Install
 
-Linux, Python 3.10+ and a private runtime directory are required. With [uv](https://docs.astral.sh/uv/), install the [release wheel](https://github.com/AKULA4212/exactfold/releases/tag/v0.2.0) and initialize its tokenizer.
+Linux, Python 3.10+ and a private runtime directory are required. With [uv](https://docs.astral.sh/uv/), install the [release wheel](https://github.com/AKULA4212/exactfold/releases/tag/v0.2.1) and initialize its tokenizer.
 
 ```bash
-uv tool install https://github.com/AKULA4212/exactfold/releases/download/v0.2.0/exactfold-0.2.0-py3-none-any.whl
+uv tool install https://github.com/AKULA4212/exactfold/releases/download/v0.2.1/exactfold-0.2.1-py3-none-any.whl
 exactfold init
 exactfold --version
 ```
@@ -63,6 +63,12 @@ To replace an older uv installation, add `--force` after `install`. From a check
 | Clear the session | `exactfold purge` | Remove its snapshots, recent fingerprints and counters |
 
 Use the same directory and a distinct key per source for `-k`. It advances after each successful view. If the previous version is unavailable, the CLI labels the new baseline. A missing `--against` ID fails explicitly. Prefer a file from a successful command for important comparisons. In Bash, use `set -o pipefail` and check the producer's exit status. A filter cannot tell whether a producer failed after writing partial output.
+
+### A small change in a very long line
+
+A line-based diff of minified JSON can repeat the entire document. When both versions have the same number of lines, a watch can instead show an `inline diff`. Each `L` and `C` pair identifies the start of one replacement in the old snapshot. Lines and Unicode code-point columns start at 1. Decode the two quoted fragments as JSON strings. The `-` fragment includes common context around the edit. The `+` fragment replaces it. Unshown prefixes and suffixes match exactly.
+
+This form includes **every** change on the line, even when that means keeping text between distant edits. It is considered for up to 64 changed lines with at least one long record. It must clear the same token threshold as a unified diff. A capped `preview` can show only part of a change and is unsuitable for reconstruction. Plain `get ID` retrieves the full original.
 
 ### Inspect less, then ask a precise question
 
@@ -95,7 +101,7 @@ exactfold get ID -s retry --related
 exactfold get ID > recovered.txt
 ```
 
-Line ranges are one-based and inclusive. Searches are case-insensitive literal OR. In a bounded diff, `-N` addresses an old line and `+N` a new line. Short Python names may match several definitions. Related names are static hints and can miss dynamic calls or include unrelated bindings.
+Line ranges are one-based and inclusive. Searches are case-insensitive literal OR. In a bounded diff, `-N` addresses an old line and `+N` a new line. Paired long replacements focus on their first differing character. Terminal previews prioritize recognizable test summaries near the end. Short Python names may match several definitions. Related names are static hints and can miss dynamic calls or include unrelated bindings.
 
 ### A short instruction for a coding agent
 
@@ -114,6 +120,7 @@ Run `python benchmark.py` from a checkout. All numbers are **o200k_base text tok
 | Distinct rows without a useful pattern | 1,000 | 1,000 | 1,000 |
 | One changed row after a checkpoint | 800 | 85 | 885 |
 | Two distant edits in 12,000 rows | 250,923 | 309 | 251,232 |
+| One field changed in a 12,000-record JSON line | 167,003 | 112 | 167,115 |
 | One of 50 Python functions | 650 | 40 | 690 |
 | Literal match with one neighbor each side | 800 | 56 | 856 |
 
@@ -149,6 +156,7 @@ Optional replay reads only the supplied Codex JSONL files and prints aggregates.
 * Use `--since` and `--until` with UTC offsets for separate time windows. The upper bound is exclusive.
 * `--min-tokens 500` models a caller that can already identify large outputs. `-b 400` separately counts additional reductions from partial previews.
 * `mean_net_one_in_ten` averages ten offsets for restoring every tenth transformed view. It charges the estimated filter suffix, full restored text and retrieval commands. Real read frequency can differ.
+* `break_even_restore_percent` assumes equal read probability per transformed result. A null value means there is no positive margin before reads. The two stress estimates charge the same number of reads (`stress_read_count`), choosing the least and most expensive results respectively.
 * `exactfold stats` shows actual text handled by the CLI. Its full-input comparison includes hypothetical reads of checkpoints and selected subsets. `ordinary_filter_delta` only counts ordinary transforms before restores. `read_tokens` tracks retrieval costs.
 
 ## How ordinary filtering works

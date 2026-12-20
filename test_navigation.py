@@ -170,6 +170,32 @@ class Replay(unittest.TestCase):
         self.assertLessEqual(cost["min_net_one_in_ten"], cost["mean_net_one_in_ten"])
         self.assertLessEqual(cost["mean_net_one_in_ten"], cost["max_net_one_in_ten"])
 
+    def test_restore_sensitivity_accounts_for_which_views_are_read(self):
+        from replay import restore_sensitivity
+
+        risk = restore_sensitivity(400, [1000, 100, 50, 25, 30, 70, 40, 4, 71, 10, 200])
+        self.assertEqual(risk["stress_read_count"], 2)
+        self.assertEqual(risk["net_if_cheapest_restored"], 386)
+        self.assertEqual(risk["net_if_costliest_restored"], -800)
+        self.assertEqual(risk["net_after_all_restores"], -1200)
+        self.assertEqual(risk["break_even_restore_percent"], 25.0)
+        self.assertIsNone(restore_sensitivity(0, [])["break_even_restore_percent"])
+        self.assertIsNone(restore_sensitivity(-1, [20])["break_even_restore_percent"])
+        self.write(["small", "a test\n" * 180, "z data\n" * 600])
+        data = replay([self.path])
+        model = data["sensitivity"]
+        self.assertEqual(
+            model["net_before_restores"],
+            data["total"]["saved"] - model["example_pipe_overhead"],
+        )
+        self.assertAlmostEqual(
+            model["mean_net_one_in_ten"],
+            0.9 * model["net_before_restores"] + 0.1 * model["net_after_all_restores"],
+        )
+        self.assertLess(
+            model["net_if_costliest_restored"], model["net_if_cheapest_restored"]
+        )
+
     def test_invalid_records_and_empty_input(self):
         self.path.write_bytes(b'{"type":"tool_call_output"\n[]\nnull\n')
         self.assertEqual(replay([self.path])["total"]["calls"], 0)

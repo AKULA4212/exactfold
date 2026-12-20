@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from itertools import islice
 
-from _exactfold_diff import changed_rows, lines_of
+from _exactfold_diff import change_view, first_difference, lines_of
 from _exactfold_formats import _NUMBER, json_rows
 
 MIN_BUDGET = 80
@@ -19,6 +19,46 @@ _EMPTY_ALERT = re.compile(
     r'(?:null|false|0|""|\[\]|\{\})(?=[,}])'
 )
 _DIGITS = re.compile(r"[0-9]+")
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_UNIT_RAN = re.compile(r"Ran \d+ tests? in [0-9.]+s", re.IGNORECASE)
+_UNIT_OK = re.compile(r"OK(?: \(.+\))?")
+_PASSED_CASE = re.compile(r"(?:test\w+|runTest)(?: \([^()]*\))? \.\.\. ok")
+_RESULT = re.compile(
+    r"(?i)(?:"
+    r"=*\s*\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)\b.*\bin [0-9.]+s.*"
+    r"|test result: (?:ok|failed)\.\s+\d+ passed;\s+\d+ failed;.*"
+    r"|tests run:\s*\d+,\s*failures:\s*\d+,\s*errors:\s*\d+.*"
+    r"|(?:tests|test suites):\s+\d+ (?:passed|failed|skipped|total)\b.*"
+    r"|(?:(?:test files|tests)\s+)\d+ (?:passed|failed|skipped)\b.*"
+    r"|found \d+ errors?\b.*"
+    r"|all checks passed!?"
+    r"|(?:process )?(?:exited with code|finished with exit code) -?\d+"
+    r")"
+)
+
+
+def terminal_summaries(rows):
+    """Keep terminal outcome lines near the end. A lone 'OK' needs a run count."""
+    found = []
+    success = None
+    for i in range(len(rows) - 1, max(-1, len(rows) - 33), -1):
+        label, line = rows[i]
+        if not label.isdigit() or len(line) > 512:
+            continue
+        text = _ANSI.sub("", line).strip()
+        if _UNIT_OK.fullmatch(text):
+            success = i
+        elif _UNIT_RAN.fullmatch(text):
+            if success is not None and success - i <= 3:
+                found.append(success)
+            found.append(i)
+        elif _RESULT.fullmatch(text):
+            found.append(i)
+        if len(found) >= 3:
+            break
+    return found[:3]
 
 
 def _window(lines, start=1):
@@ -106,7 +146,7 @@ def _unusual_rows(rows):
     return sorted(scores, key=scores.__getitem__, reverse=True)
 
 
-def _rank(rows, queries, context, critical, changed):
+def _rank(rows, queries, context, critical, changed, mates):
     """Prioritize distinct failure lines. Similar events remain individually addressable."""
     matches = {}
     alerts = {}
@@ -116,7 +156,13 @@ def _rank(rows, queries, context, critical, changed):
         if offset is not None:
             matches[i] = offset
         scan = line
-        if label.startswith("/"):
+        if (
+            label.isdigit()
+            and len(line) < 1200
+            and _PASSED_CASE.fullmatch(_ANSI.sub("", line).strip())
+        ):
+            scan = ""
+        elif label.startswith("/"):
             scan = _EMPTY_ALERT.sub(lambda m: " " * len(m[0]), line)
         alert = critical.search(scan)
         if alert:
@@ -165,11 +211,23 @@ def _rank(rows, queries, context, critical, changed):
         categories.add(family)
         groups[bucket].append(i)
 
+    summaries = terminal_summaries(rows) if not queries and not changed else []
+
     def ordered_candidates():
-        # First mentions of matches and strong failures come before repeats.
-        for slot in (0, 1, 2):
+        # Explicit matches and the first strong failure stay ahead of the footer.
+        for slot in (0, 1):
             yield from _spread(groups[slot])
+        if groups[2]:
+            yield groups[2][0]
+        yield from summaries
+        yield from _spread(groups[2])
         if context:
+            # The assertion immediately above an exception is stronger
+            # evidence than a long path or an unrelated successful test.
+            for center in _spread(groups[2]):
+                for neighbour in (center - 1, center + 1):
+                    if neighbour in alerts:
+                        yield neighbour
             for center in _spread(groups[2]):
                 yield center - 1
                 yield center + 1
@@ -209,6 +267,7 @@ def _rank(rows, queries, context, critical, changed):
 
     def order():
         seen = set()
+        decoration = []
         for i in ordered_candidates():
             if (
                 0 <= i < len(rows)
@@ -216,9 +275,23 @@ def _rank(rows, queries, context, critical, changed):
                 and (eligible is None or eligible[i])
             ):
                 seen.add(i)
+                if (
+                    (alerts or summaries)
+                    and not changed
+                    and not queries
+                    and i not in alerts
+                ):
+                    line = rows[i][1].strip()
+                    if not line or (len(line) >= 5 and not line.strip("-=_*")):
+                        decoration.append(i)
+                        continue
                 yield i
+                if i in mates and mates[i] not in seen and eligible is None:
+                    seen.add(mates[i])
+                    yield mates[i]
+        yield from decoration
 
-    return matches, alerts, order()
+    return matches, alerts, summaries, order()
 
 
 def _fragment(text, pivot, limit, count):
@@ -245,10 +318,23 @@ def _fragment(text, pivot, limit, count):
 
 
 def _excerpt(
-    rows, ref, limit, count, critical, *, queries=(), context=2, scope="", changed=False
+    rows,
+    ref,
+    limit,
+    count,
+    critical,
+    *,
+    queries=(),
+    context=2,
+    scope="",
+    changed=False,
+    mates=None,
 ):
     terms = tuple(q.casefold() for q in queries)
-    matches, alerts, order = _rank(rows, terms, context, critical, changed)
+    mates = mates or {}
+    matches, alerts, summaries, order = _rank(
+        rows, terms, context, critical, changed, mates
+    )
 
     def shown(item, mapping, check):
         i, text, clipped = item
@@ -278,31 +364,46 @@ def _excerpt(
     room = limit - count(header([]))
     if room <= 0:
         raise ValueError("Budget cannot fit the retrieval header")
-    items = []
+    items: list[tuple[int, str, bool]] = []
     spent = 0
+    skipped = 0
     # A bounded row budget avoids replacing an entire result with one giant line.
-    important = len(alerts.keys() | matches.keys())
+    important = len(alerts.keys() | matches.keys() | set(summaries))
     target = max(10, room // min(3, max(1, important)))
     for i in order:
         label, line = rows[i]
         plain = line.removesuffix("\n").removesuffix("\r")
         prefix = f"{label}|"
         cap = max(12, room - 4)
-        if important > 1 and (i in matches or i in alerts):
+        if i in mates:
+            # Leave space for both sides including the clipping indicator.
+            cap = min(cap, max(10, (room - 5) // 2))
+        elif important > 1 and (i in matches or i in alerts or i in summaries):
             cap = min(cap, max(16, target))
         text = prefix + plain + "\n"
         oversized = len(plain) > cap * 8 or count(text) > cap
         if oversized:
+            pivot = matches.get(i, alerts.get(i, 0))
+            if i in mates and not terms:
+                pivot = first_difference(line, rows[mates[i]][1])
             fragment = _fragment(
                 plain,
-                matches.get(i, alerts.get(i, 0)),
+                pivot,
                 max(4, cap - count(prefix) - 2),
                 count,
             )
             if not fragment:
                 continue
             text = prefix + fragment + "\n"
-        spent += count(text)
+        cost = count(text)
+        # One expensive path must not prevent a later, short explanation.
+        # Look ahead a bounded number of candidates to fill spare space.
+        if items and spent + cost > room + 2 and not changed:
+            skipped += 1
+            if skipped >= 16 or room - spent < 5:
+                break
+            continue
+        spent += cost
         items.append((i, text, oversized))
         if spent > room + 8:
             break
@@ -342,8 +443,9 @@ def preview(
         raise ValueError(f"--budget must be at least {MIN_BUDGET}")
     scope = ""
     pointers = False
+    mates = {}
     if old:
-        rows = list(changed_rows(old[1], s))
+        rows, mates = change_view(old[1], s)
         scope = f"changes -{old[0]} +current"
     elif outline is not None:
         rows = [("~" + str(i), x) for i, x in enumerate(lines_of(outline), 1)]
@@ -377,6 +479,7 @@ def preview(
         context=c,
         scope=scope + note,
         changed=bool(old),
+        mates=mates,
     )
     if pointers and result.count("\n") == 1:
         # A long multi-byte pointer can consume all the available tokens.

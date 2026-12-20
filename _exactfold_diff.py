@@ -4,6 +4,7 @@ Only exact line equality establishes an anchor. The matcher can prefer a
 non-minimal edit on ambiguous data, but it never discards an unmatched gap.
 """
 
+import json
 import re
 from bisect import bisect_left
 from difflib import SequenceMatcher
@@ -151,11 +152,104 @@ def delta(before: str, after: str, old: str, context: int = 2) -> str:
     return f"--- {old}\n+++ current\n" + "".join(body)
 
 
-def changed_rows(before, after):
-    """Emit the old and new absolute line numbers without unchanged neighbours."""
+def first_difference(left: str, right: str) -> int:
+    """The length of the common prefix, measured in Unicode code points."""
+    end = min(len(left), len(right))
+    start = 0
+    while (
+        start + 4096 <= end
+        and left[start : start + 4096] == right[start : start + 4096]
+    ):
+        start += 4096
+    while start < end and left[start] == right[start]:
+        start += 1
+    return start
+
+
+def _quoted(text: str) -> str:
+    return (
+        json.dumps(text, ensure_ascii=False)
+        .replace("\u0085", r"\u0085")
+        .replace("\u2028", r"\u2028")
+        .replace("\u2029", r"\u2029")
+    )
+
+
+def inline_delta(before: str, after: str, old: str) -> str | None:
+    """An exact replacement per changed line, including all intervening edits.
+
+    The prefix and suffix left out of each replacement are equal on both
+    sides. Restrict this alternative to small numbers of long aligned rows.
+    Fall back to an ordinary diff or current view otherwise.
+    """
+    if max(len(before), len(after)) < 256:
+        return None
     a, b = lines_of(before), lines_of(after)
+    if len(a) != len(b):
+        return None
+    edits: list[tuple[int, str, str]] = []
+    longest = 0
+    for line, (x, y) in enumerate(zip(a, b, strict=True), 1):
+        if x == y:
+            continue
+        if len(edits) >= 64:
+            return None
+        longest = max(longest, len(x), len(y))
+        edits.append((line, x, y))
+    if longest < 256:
+        return None
+    result = [
+        f"--- {old}\n+++ current\n",
+        "Replace at 1-based line and Unicode column. Fragments are JSON-quoted.\n",
+    ]
+    total = 0
+    omitted = False
+    for line, x, y in edits:
+        prefix = first_difference(x, y)
+        suffix = first_difference(x[prefix:][::-1], y[prefix:][::-1])
+        # Include enough common context to see the field that changed.
+        left = max(0, prefix - 32)
+        skip = max(0, suffix - 32)
+        size = len(x) + len(y) - 2 * (left + skip)
+        total += size
+        # Limit the worst-case temporary representation, then let the
+        # tokenizer decide if a smaller candidate is worth printing.
+        if total > 512 * 1024:
+            return None
+        omitted |= left + skip > 0
+        old_text = _quoted(x[left : len(x) - skip])
+        new_text = _quoted(y[left : len(y) - skip])
+        result.append(f"L{line} C{left + 1}\n- {old_text}\n+ {new_text}\n")
+    return "".join(result) if omitted else None
+
+
+def _ending(line):
+    if line.endswith("\r\n"):
+        return "CRLF"
+    if line.endswith("\n"):
+        return "LF"
+    return "no LF"
+
+
+def change_view(before: str, after: str):
+    """Return original row numbers and positional mates in equal-size edits."""
+    a, b = lines_of(before), lines_of(after)
+    rows: list[tuple[str, str]] = []
+    mates: dict[int, int] = {}
     for i, j, k, l in _regions(a, 0, len(a), b, 0, len(b)):
-        for idx in range(i, j):
-            yield f"-{idx + 1}", a[idx]
-        for idx in range(k, l):
-            yield f"+{idx + 1}", b[idx]
+        start = len(rows)
+        rows.extend((f"-{z + 1}", a[z]) for z in range(i, j))
+        right = len(rows)
+        rows.extend((f"+{z + 1}", b[z]) for z in range(k, l))
+        if j - i != l - k:
+            continue
+        for offset in range(j - i):
+            old, new = start + offset, right + offset
+            mates[old] = new
+            mates[new] = old
+            x, y = rows[old][1], rows[new][1]
+            if _ending(x) != _ending(y) and x.rstrip("\r\n") == y.rstrip("\r\n"):
+                for pos in (old, new):
+                    label, line = rows[pos]
+                    rows[pos] = (f"{label} [{_ending(line)}]", line)
+    return rows, mates

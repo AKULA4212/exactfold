@@ -72,6 +72,24 @@ def samples(f, until=None, since=None):
                 yield ts, items
 
 
+def restore_sensitivity(before: int, charges: list[int]):
+    """Cost of the same number of reads when the chosen answers vary in size."""
+    ordered = sorted(charges)
+    all_reads = sum(ordered)
+    selected = (len(ordered) + 9) // 10
+    threshold = None
+    if before > 0 and all_reads:
+        threshold = round(before * 100 / all_reads, 3)
+    return {
+        "net_before_restores": before,
+        "net_after_all_restores": before - all_reads,
+        "break_even_restore_percent": threshold,
+        "stress_read_count": selected,
+        "net_if_cheapest_restored": before - sum(ordered[:selected]),
+        "net_if_costliest_restored": before - sum(ordered[len(ordered) - selected :]),
+    }
+
+
 def replay(
     paths, until=None, min_tokens=0, independent=False, *, since=None, budget=None
 ):
@@ -84,6 +102,7 @@ def replay(
     )
     restores = [0] * 10
     fetch_costs = [0] * 10
+    charges: list[int] = []
     extra_preview = 0
     views = 0
     for path in paths:
@@ -124,7 +143,9 @@ def replay(
                 stats[k].update(calls=1, source=a, shown=b, saved=a - b)
             if mode != "raw":
                 restores[views % 10] += a
-                fetch_costs[views % 10] += count(f"exactfold get {ref}")
+                command_cost = count(f"exactfold get {ref}")
+                charges.append(a + command_cost)
+                fetch_costs[views % 10] += command_cost
                 views += 1
     total = stats["total"]
     for k in ("calls", "source", "shown", "saved", "exact_repeats"):
@@ -140,6 +161,7 @@ def replay(
         gross - pipe_cost - a - b for a, b in zip(restores, fetch_costs, strict=True)
     ]
     sensitivity = {
+        **restore_sensitivity(gross - pipe_cost, charges),
         "views": views,
         "ordinary_savings_before_preview": gross - extra_preview,
         "additional_savings_from_partial_views": extra_preview,
