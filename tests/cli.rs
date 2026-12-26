@@ -581,3 +581,32 @@ fn short_new_template_cannot_replace_bounded_change_evidence() {
     );
     assert_eq!(dir.ok(&["get", "@data"], ""), after);
 }
+
+#[test]
+fn unchanged_requires_real_bytes_and_budget_ignores_forged_accounting() {
+    let dir = Sandbox::new();
+    let text = "line 1: the disk is mounted\n".repeat(160);
+    let id = exactfold::storage::digest(&text);
+    dir.ok(&["--baseline", "same"], &text);
+    dir.sql()
+        .execute("UPDATE token_counts SET source=1", [])
+        .unwrap();
+    let excerpt = dir.ok(&["get", &id, "-b", "90"], "");
+    assert!(excerpt.contains("preview") && exactfold::count(&excerpt) <= 90);
+    dir.ok(&["save"], "another string\n");
+    dir.sql()
+        .execute(
+            "UPDATE cache SET raw=(SELECT raw FROM cache WHERE id<>?1 LIMIT 1) WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    dir.bad(&["-k", "same"], text.as_bytes());
+    dir.bad(&["--against", &id], text.as_bytes());
+    dir.sql()
+        .execute("DELETE FROM cache WHERE id=?", [&id])
+        .unwrap();
+    dir.bad(&["--against", &id], text.as_bytes());
+    let rebuilt = dir.ok(&["-k", "same"], &text);
+    assert!(rebuilt.contains("no prior baseline"));
+    assert_eq!(dir.ok(&["get", &id], ""), text);
+}

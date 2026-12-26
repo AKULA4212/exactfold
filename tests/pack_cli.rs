@@ -120,3 +120,85 @@ fn query_can_reduce_one_large_file_without_starving_the_rest() {
         assert!(out.contains(&digest(src)));
     }
 }
+
+#[test]
+fn shared_outline_and_symbols_remember_each_language() {
+    let dir = Sandbox::new();
+    let a = "def retry():\n    return 'yes'\n\ndef skip():\n    return 'never-read'\n";
+    let b = "# retry\nmore instructions\n# skip\nFATAL never-read\n";
+    for (name, data) in [("one.py", a), ("two.md", b)] {
+        fs::write(dir.0.join(name), data).unwrap();
+    }
+    let outline = dir.ok(&["pack", "--outline", "one.py", "two.md"], "");
+    for key in [
+        "1-2 def retry",
+        "1-2 # retry",
+        "python outline",
+        "markdown outline",
+    ] {
+        assert!(outline.contains(key), "{key}: {outline}")
+    }
+    let body = dir.ok(
+        &["pack", "-s", "retry", "one.py", "two.md", "-b", "180"],
+        "",
+    );
+    assert!(
+        body.contains("return 'yes'")
+            && body.contains("more instructions")
+            && !body.contains("never-read")
+    );
+    assert!(count(&body) <= 180);
+    let id = digest(b);
+    assert!(
+        dir.ok(&["get", &id, "-s", "skip"], "")
+            .contains("FATAL never-read")
+    );
+    assert_eq!(dir.ok(&["get", &id], ""), b);
+    dir.bad(&["pack", "--lang", "md", "one.py"], b"");
+    dir.bad(&["pack", "-q", "yes", "--outline", "one.py"], b"");
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn partial_code_pack_stays_inside_declarations_and_rolls_back() {
+    let dir = Sandbox::new();
+    let a = format!(
+        "fn analyze() {{\n{}\n}}\nfn skip() {{ panic!(\"FATAL_NEVER\"); }}\n",
+        (0..100)
+            .map(|i| format!("    print!(\"inside {i}\");\n"))
+            .collect::<String>()
+    );
+    let b = "function analyze() { return 12; }\nfunction nope() { throw 'FATAL_NEVER'; }\n";
+    let bad = "fn (broken;\n";
+    for (name, body) in [("large.rs", a.as_str()), ("ok.js", b), ("bad.rs", bad)] {
+        fs::write(dir.0.join(name), body).unwrap()
+    }
+    dir.bad(&["pack", "--outline", "large.rs", "ok.js", "bad.rs"], b"");
+    assert!(dir.ok(&["recent"], "").contains("No retained"));
+    for limit in [180, 240, 480] {
+        let v = dir.ok(
+            &[
+                "pack",
+                "-s",
+                "analyze",
+                "-b",
+                &limit.to_string(),
+                "large.rs",
+                "ok.js",
+            ],
+            "",
+        );
+        assert!(
+            count(&v) <= limit
+                && v.contains("preview")
+                && v.contains("return 12;")
+                && v.contains("inside")
+                && !v.contains("FATAL_NEVER"),
+            "{v}"
+        );
+        assert!(v.contains(&digest(&a)) && v.contains(&digest(b)));
+    }
+    for body in [a.as_str(), b] {
+        assert_eq!(dir.ok(&["get", &digest(body)], ""), body);
+    }
+}
