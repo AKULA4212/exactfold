@@ -12,14 +12,17 @@ use std::env;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
+mod pack;
+mod recall;
+mod runner;
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Default)]
 #[command(
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold get ID [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold purge | init",
-    after_help = "Read UTF-8 input from a file or stdin. Only -b permits clipping. Stored snapshots are private to the login and scoped by CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded; init checks it offline."
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT] [-b N] FILE...\n       exactfold save [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
     /// Print the version number.
@@ -81,6 +84,19 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
+fn valid_ref(id: &str) -> bool {
+    valid_id(id) || id == "last" || id.strip_prefix('@').is_some_and(|x| !x.is_empty())
+}
+fn scoped_key(key: &str) -> Result<String> {
+    Ok(digest(
+        [
+            env::current_dir()?.as_os_str().as_bytes(),
+            b"\0",
+            key.as_bytes(),
+        ]
+        .concat(),
+    ))
+}
 fn valid_name(name: &str) -> bool {
     name.split('.').all(|segment| {
         let mut chars = segment.chars();
@@ -120,7 +136,7 @@ impl Args {
             || self.only_count;
         ensure!(
             get == self.id.is_some()
-                && self.id.as_deref().is_none_or(valid_id)
+                && self.id.as_deref().is_none_or(valid_ref)
                 && (self.range.is_none() || get && !view_mode)
                 && (data || !view_mode)
                 && (data && !get || !write_mode)
@@ -214,13 +230,11 @@ impl Args {
     fn view(&self, db: &Store, s: String, thread: &str) -> Result<String> {
         let id = digest(&s);
         let cwd = env::current_dir()?;
-        let key_for =
-            |key: &str| digest([cwd.as_os_str().as_bytes(), b"\0", key.as_bytes()].concat());
         if let Some(label) = &self.baseline {
             ensure!(!s.is_empty(), "Refusing to checkpoint an empty source");
             let n = count(&s);
             db.save(&id, &s, n)?;
-            db.track(&key_for(label), &id, false)?;
+            db.track(&scoped_key(label)?, &id, false)?;
             let msg = format!(
                 "[baseline stored: {} lines, exactfold get {id}]\n",
                 s.split_inclusive('\n').count()
@@ -234,7 +248,7 @@ impl Args {
             db.record(mode, n, count(&out))?;
             return Ok(out);
         }
-        let key = self.key.as_deref().map(key_for);
+        let key = self.key.as_deref().map(scoped_key).transpose()?;
         let previous = if let Some(k) = &key {
             db.previous(k)?
         } else if let Some(against) = &self.against {
@@ -284,8 +298,13 @@ impl Args {
             };
             view.replace(view.mode, msg + &view.text);
         }
+        // A short template for the new version is still not a comparison.
+        // Within a budget, keep old/new evidence when the full diff did not fit.
         if let Some(limit) = self.budget
-            && view.shown > limit
+            && (view.shown > limit
+                || old.is_some()
+                    && view.source > limit
+                    && !matches!(view.mode, "diff" | "inline diff"))
         {
             view.replace("preview", budget::preview(&s, &id, limit, opts)?);
         } else if recent {
@@ -334,7 +353,38 @@ fn run(mut args: Args) -> Result<String> {
     if args.only_count {
         return Ok(format!("{}\n", count(&raw)));
     }
-    let thread = env::var("CODEX_THREAD_ID").unwrap_or_default();
+    with_store(|db, thread| match cmd {
+        "stats" => db.report(args.all, args.json),
+        "purge" => db.purge(),
+        "get" => args.recall(db, &recall::resolve(db, args.id.as_ref().unwrap())?),
+        _ => args.view(db, raw, thread),
+    })
+}
+
+fn session() -> Result<(String, &'static str)> {
+    for (name, kind) in [
+        ("EXACTFOLD_SESSION", "explicit"),
+        ("CODEX_THREAD_ID", "codex"),
+    ] {
+        if let Some(raw) = env::var_os(name).filter(|s| !s.is_empty()) {
+            let value = raw
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{name} must be UTF-8"))?;
+            return Ok((
+                if kind == "explicit" {
+                    format!("\0named:{value}")
+                } else {
+                    value
+                },
+                kind,
+            ));
+        }
+    }
+    Ok((String::new(), "local"))
+}
+
+fn with_store(f: impl FnOnce(&Store, &str) -> Result<String>) -> Result<String> {
+    let (thread, _) = session()?;
     let ns = digest(if thread.is_empty() {
         "local"
     } else {
@@ -343,34 +393,38 @@ fn run(mut args: Args) -> Result<String> {
     let mut conn = storage::open()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let db = Store { db: &tx, ns };
-    let output = match cmd {
-        "stats" => db.report(args.all, args.json)?,
-        "purge" => db.purge()?,
-        "get" => args.recall(&db, args.id.as_ref().unwrap())?,
-        _ => args.view(&db, raw, &thread)?,
-    };
+    let output = f(&db, &thread)?;
     tx.commit()?;
     Ok(output)
 }
 
 fn main() -> ExitCode {
     // SAFETY: set once while single-threaded, before opening any output files.
-    unsafe {
-        libc::umask(0o077);
-    }
-    let args = Args::parse();
-    match run(args) {
+    let inherited = unsafe { libc::umask(0o077) };
+    let command = env::args_os().nth(1);
+    let mut code = 0;
+    let result = match command.as_deref().and_then(|s| s.to_str()) {
+        Some("run") => runner::run(inherited, &mut code),
+        Some("pack") => pack::run(),
+        Some("save") => recall::save(),
+        Some("recent") => recall::recent(),
+        Some("find") => recall::find(),
+        Some("doctor") => recall::doctor(),
+        _ => run(Args::parse()),
+    };
+    let failure = if code == 0 { 2 } else { code };
+    match result {
         Ok(text) => match io::stdout().lock().write_all(text.as_bytes()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            Ok(()) => ExitCode::from(code),
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(code.max(1)),
             Err(e) => {
                 eprintln!("exactfold: {e}");
-                ExitCode::from(2)
+                ExitCode::from(failure)
             }
         },
         Err(e) => {
-            eprintln!("exactfold: {e}");
-            ExitCode::from(2)
+            eprintln!("exactfold: {e:#}");
+            ExitCode::from(failure)
         }
     }
 }

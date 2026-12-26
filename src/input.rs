@@ -128,6 +128,11 @@ pub fn read(file: &str) -> Result<String> {
         ensure!(f.metadata()?.is_file(), "Expected a regular file");
         f.take((MAX + 1) as u64).read_to_end(&mut raw)?;
     }
+    decode(raw)
+}
+
+/// One validation path for files, pipelines and child process output.
+pub fn decode(raw: Vec<u8>) -> Result<String> {
     ensure!(raw.len() <= MAX, "Over 4 MiB. Narrow the source first.");
     let text = String::from_utf8(raw).map_err(|_| anyhow::anyhow!("Expected UTF-8 text"))?;
     validate(&text)?;

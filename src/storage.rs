@@ -1,5 +1,5 @@
 //! v1 snapshot format shared with ExactFold 0.2.x.
-use crate::{MAX, count};
+use crate::{MAX, count, input};
 use anyhow::{Result, bail, ensure};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -34,14 +34,49 @@ pub fn unchanged(id: &str) -> String {
     format!("[unchanged · exactfold get {id}]\n")
 }
 
+const TTL: f64 = 7200.;
+pub const MAX_SNAPSHOTS: usize = 256;
+
+/// Never fall back from an explicitly configured or unsafe runtime directory.
+/// A bare Linux container often has no login manager to create /run/user/UID.
+pub fn runtime() -> Result<(PathBuf, &'static str)> {
+    // SAFETY: geteuid has no preconditions or external side effects.
+    let uid = unsafe { libc::geteuid() };
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()) {
+        let dir = PathBuf::from(dir);
+        ensure!(dir.is_absolute(), "XDG_RUNTIME_DIR must be absolute");
+        return Ok((dir, "xdg"));
+    }
+    let login = PathBuf::from(format!("/run/user/{uid}"));
+    match login.symlink_metadata() {
+        Ok(_) => return Ok((login, "login")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let base = PathBuf::from("/dev/shm");
+        if let Ok(meta) = base.symlink_metadata()
+            && meta.is_dir()
+            && meta.uid() == 0
+            && meta.mode() & 0o1000 != 0
+        {
+            let dir = base.join(format!("exactfold-{uid}"));
+            if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
+                && e.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(e.into());
+            }
+            return Ok((dir, "shared-memory"));
+        }
+    }
+    bail!("Set XDG_RUNTIME_DIR to an absolute, private directory with mode 0700")
+}
+
 fn private_db() -> Result<PathBuf> {
     // SAFETY: geteuid has no preconditions or external side effects.
     let uid = unsafe { libc::geteuid() };
-    let dir = env::var_os("XDG_RUNTIME_DIR")
-        .filter(|x| !x.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
-    ensure!(dir.is_absolute(), "No private runtime directory");
+    let (dir, _) = runtime()?;
     let state = dir.join("exactfold-v1");
     for path in [&dir, &state] {
         if path == &state
@@ -97,8 +132,8 @@ pub fn open() -> Result<Connection> {
       CREATE TABLE IF NOT EXISTS metrics(ns TEXT,mode TEXT,calls INTEGER,src INTEGER,dst INTEGER,PRIMARY KEY(ns,mode));
     ")?;
     let t = now();
-    tx.execute("DELETE FROM cache WHERE ts<?", [t - 7200.])?;
-    tx.execute("DELETE FROM track WHERE ts<?", [t - 7200.])?;
+    tx.execute("DELETE FROM cache WHERE ts<?", [t - TTL])?;
+    tx.execute("DELETE FROM track WHERE ts<?", [t - TTL])?;
     tx.execute("DELETE FROM recent WHERE ts<?", [t - 900.])?;
     // Even an unsuccessful read must leave expired rows deleted.
     tx.commit()?;
@@ -110,7 +145,52 @@ pub struct Store<'a> {
     pub ns: String,
 }
 
+#[derive(Debug)]
+pub struct Snapshot {
+    pub id: String,
+    pub age_secs: u64,
+    pub remaining_secs: u64,
+    pub tokens: Option<u32>,
+}
+
 impl Store<'_> {
+    /// Metadata only. No path, invocation, command label or source preview.
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id,c.ts,t.source FROM cache c LEFT JOIN token_counts t USING(ns,id)
+             WHERE c.ns=? ORDER BY c.ts DESC,c.rowid DESC LIMIT ?",
+        )?;
+        let t = now();
+        let rows = stmt.query_map(params![self.ns, MAX_SNAPSHOTS as i64], |r| {
+            let age = (t - r.get::<_, f64>(1)?).max(0.);
+            Ok(Snapshot {
+                id: r.get(0)?,
+                age_secs: age as u64,
+                remaining_secs: (TTL - age).max(0.).ceil() as u64,
+                tokens: r.get(2)?,
+            })
+        })?;
+        let items: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
+        ensure!(
+            items.iter().all(|s| s.id.len() == 16
+                && s.id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))),
+            CORRUPT
+        );
+        Ok(items)
+    }
+
+    pub fn tracked_id(&self, k: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM track WHERE ns=? AND k=?",
+                params![self.ns, k],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     pub fn purge(&self) -> Result<String> {
         for name in ["track", "cache", "token_counts", "metrics", "recent"] {
             self.db
@@ -123,8 +203,8 @@ impl Store<'_> {
         let blob: Option<Vec<u8>> = self
             .db
             .query_row(
-                "SELECT raw FROM cache WHERE ns=? AND id=?",
-                params![self.ns, id],
+                "SELECT CASE WHEN length(raw)<=?3 THEN raw ELSE x'' END FROM cache WHERE ns=?1 AND id=?2",
+                params![self.ns, id, (MAX + 65536) as i64],
                 |row| row.get(0),
             )
             .optional()?;
@@ -145,6 +225,9 @@ impl Store<'_> {
         let Ok(s) = String::from_utf8(raw) else {
             bail!(CORRUPT)
         };
+        // Old snapshots may predate validation changes. Apply current rules
+        // before any exact, selected or cross-snapshot read.
+        input::validate(&s)?;
         Ok(Some(s))
     }
 
@@ -168,8 +251,8 @@ impl Store<'_> {
             "DELETE FROM cache WHERE rowid IN (SELECT rowid FROM
             (SELECT rowid,sum(length(raw)) OVER (ORDER BY ts DESC,rowid DESC) AS bytes,
              row_number() OVER (ORDER BY ts DESC,rowid DESC) AS n FROM cache)
-             WHERE bytes>33554432 OR n>256)",
-            [],
+             WHERE bytes>33554432 OR n>?)",
+            [MAX_SNAPSHOTS as i64],
         )?;
         Ok(())
     }
@@ -211,14 +294,7 @@ impl Store<'_> {
     }
 
     pub fn previous(&self, k: &str) -> Result<Option<(String, String)>> {
-        let id: Option<String> = self
-            .db
-            .query_row(
-                "SELECT id FROM track WHERE ns=? AND k=?",
-                params![self.ns, k],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let id = self.tracked_id(k)?;
         if let Some(id) = id
             && let Some(s) = self.fetch(&id)?
         {
@@ -271,8 +347,9 @@ impl Store<'_> {
             calls += n;
             source += a;
             shown += b;
-            if mode == "read" {
-                reads = b;
+            let read = mode == "read" || mode.starts_with("read/");
+            if read {
+                reads += b;
             }
             if !matches!(
                 mode.as_str(),
@@ -283,7 +360,11 @@ impl Store<'_> {
                     | "python subset"
                     | "python outline"
                     | "JSON selection"
-            ) && !mode.starts_with("watch/")
+                    | "save"
+                    | "run/failure"
+            ) && !read
+                && !mode.starts_with("watch/")
+                && !mode.starts_with("pack/")
             {
                 direct += a - b;
             }

@@ -2,7 +2,7 @@
 //! correctness for an arbitrary size target. Only -b permits clipping.
 use crate::{
     budget::{self, Options},
-    count, diff, json, python, repeat,
+    compact, count, diff, json, python, repeat,
     storage::Fingerprint,
     text,
 };
@@ -70,6 +70,9 @@ pub fn render<'a>(
     } else if a < 100 {
         return best;
     }
+    if let Some(paths) = compact::paths(s) {
+        best.consider(s, id, "paths", paths);
+    }
     if s.trim_start().starts_with(['[', '{'])
         && json::candidates(s, |mode, v| best.consider(s, id, mode, v))
     {
@@ -83,6 +86,11 @@ pub fn render<'a>(
         }
         if let Some(v) = text::prefixes(&run) {
             best.consider(s, id, "prefix", v);
+        }
+        if n >= 6
+            && let Some(v) = compact::series(s)
+        {
+            best.consider(s, id, "series", v);
         }
         if (matches!(run, Cow::Borrowed(_)) || run.chars().count() * 2 > s.chars().count())
             && let Some(v) = text::numeric(s)
