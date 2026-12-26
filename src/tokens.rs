@@ -244,7 +244,21 @@ fn count_piece(p: &[u8]) -> usize {
     }
 }
 
-pub fn count(mut text: &str) -> usize {
+pub fn count(text: &str) -> usize {
+    scan::<false>(text, usize::MAX)
+}
+
+/// Stop at an already-tokenized piece boundary. Future pieces cannot merge
+/// with it, so a partially counted candidate can be rejected without guessing.
+pub(crate) fn exceeds(text: &str, limit: usize) -> bool {
+    scan::<true>(text, limit) > limit
+}
+pub(crate) fn within(text: &str, limit: usize) -> Option<usize> {
+    let n = scan::<true>(text, limit);
+    (n <= limit).then_some(n)
+}
+
+fn scan<const LIMITED: bool>(mut text: &str, limit: usize) -> usize {
     let mut result = 0;
     let mut cache = (text.len() >= 1024).then(|| vec![(&[][..], 0); 2048]);
     while !text.is_empty() {
@@ -262,7 +276,44 @@ pub fn count(mut text: &str) -> usize {
         } else {
             count_piece(p)
         };
+        if LIMITED && result > limit {
+            return result;
+        }
         text = &text[len..];
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn early_rejection_has_exact_boundaries() {
+        for s in [
+            "".into(),
+            "a".into(),
+            "🙂 Hello, world!\r\n".into(),
+            "電車Привет! 12345 !!\n".repeat(335),
+            "–…🚗".repeat(4096),
+            "  \t\n".repeat(1245),
+            " ab-cd ".repeat(790),
+        ] {
+            let n = count(&s);
+            for k in [
+                0,
+                1,
+                2,
+                64,
+                80,
+                400,
+                n.saturating_sub(1),
+                n,
+                n + 1,
+                usize::MAX,
+            ] {
+                assert_eq!(within(&s, k), (n <= k).then_some(n));
+                assert_eq!(exceeds(&s, k), n > k);
+            }
+        }
+    }
 }

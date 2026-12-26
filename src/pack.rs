@@ -5,7 +5,9 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use exactfold::{
     budget::{self, Options},
-    count, input, quote, render,
+    count, input,
+    navigation::Language,
+    quote, render,
     storage::digest,
     text,
 };
@@ -25,8 +27,20 @@ struct Pack {
     #[arg(short, long, default_value_t = 1200, value_name = "N")]
     budget: usize,
     /// Select lines before sharing the budget. Repeat for OR.
-    #[arg(short = 'q', value_name = "TEXT")]
+    #[arg(short = 'q', group = "mode", value_name = "TEXT")]
     query: Vec<String>,
+    /// Show code definitions or Markdown headings in each file.
+    #[arg(long, group = "mode")]
+    outline: bool,
+    /// Select matching code or document sections in each file. Repeat for OR.
+    #[arg(short, long, group = "mode", value_name = "NAME")]
+    symbol: Vec<String>,
+    /// Add possible same-file references for a symbol selection.
+    #[arg(long, requires = "symbol")]
+    related: bool,
+    /// Override filename-based language detection for every selection.
+    #[arg(long, value_enum)]
+    lang: Option<Language>,
     /// Context lines around matches and diagnostics.
     #[arg(short = 'C', default_value_t = 2, value_name = "N")]
     context: usize,
@@ -42,6 +56,8 @@ struct Source {
     original: usize,
     candidate: String,
     cost: usize,
+    lang: Option<Language>,
+    selected: Option<render::Selection>,
 }
 
 fn read_sources(args: &Pack, opts: &Options) -> Result<Vec<Source>> {
@@ -66,12 +82,21 @@ fn read_sources(args: &Pack, opts: &Options) -> Result<Vec<Source>> {
         );
         let label = format!("\n[{} {}]\n", i + 1, quote(name));
         let id = digest(&text);
-        let view = render::render(&text, &id, &[], b"", opts);
-        let original = view.source;
-        let mut candidate = if view.mode == "raw" {
-            format!("[full · exactfold get {id}]\n{text}")
+        let lang = args.lang.or_else(|| Language::from_path(name));
+        let (original, mut candidate, selected) = if args.outline || !args.symbol.is_empty() {
+            let which = lang.unwrap_or_default();
+            let selection = render::Selection::parse(which, &text, &args.symbol, args.related)
+                .with_context(|| format!("input {} ({})", i + 1, which.as_str()))?;
+            let (_, body) = selection.render(&text, &id, None)?;
+            (count(&text), body, Some(selection))
         } else {
-            view.text.into_owned()
+            let view = render::render(&text, &id, &[], b"", opts);
+            let body = if view.mode == "raw" {
+                format!("[full · exactfold get {id}]\n{text}")
+            } else {
+                view.text.into_owned()
+            };
+            (view.source, body, None)
         };
         if !candidate.ends_with('\n') {
             candidate.push('\n');
@@ -84,6 +109,8 @@ fn read_sources(args: &Pack, opts: &Options) -> Result<Vec<Source>> {
             original,
             candidate,
             cost,
+            lang,
+            selected,
         });
     }
     Ok(items)
@@ -125,6 +152,9 @@ fn assemble(args: &Pack, sources: &[Source]) -> Result<String> {
             body.push_str(&src.label);
             if cap >= src.cost {
                 body.push_str(&src.candidate);
+            } else if let Some(selected) = &src.selected {
+                let (_, view) = selected.render(&src.text, &src.id, Some(cap))?;
+                body.push_str(&view);
             } else {
                 let opts = Options {
                     terms: &args.query,
@@ -150,6 +180,10 @@ pub(super) fn run() -> Result<String> {
         "--budget must be at least {}",
         budget::MIN
     );
+    ensure!(
+        args.lang.is_none() || args.outline || !args.symbol.is_empty(),
+        "--lang requires --outline or -s"
+    );
     ensure!(args.query.iter().all(|q| !q.is_empty()), "empty query");
     for q in &mut args.query {
         *q = text::fold_case(q);
@@ -162,7 +196,11 @@ pub(super) fn run() -> Result<String> {
     let sources = read_sources(&args, &opts)?;
     let output = assemble(&args, &sources)?;
     let source = sources.iter().map(|s| s.original).sum();
-    let mode = if args.query.is_empty() {
+    let mode = if args.outline {
+        "pack/outline"
+    } else if !args.symbol.is_empty() {
+        "pack/subset"
+    } else if args.query.is_empty() {
         "pack/files"
     } else {
         "pack/query"
@@ -170,7 +208,7 @@ pub(super) fn run() -> Result<String> {
     let shown = count(&output);
     with_store(|db, _| {
         for src in &sources {
-            db.save(&src.id, &src.text, src.original)?;
+            db.save_as(&src.id, &src.text, src.original, src.lang)?;
         }
         db.record(mode, source, shown)?;
         Ok(output)

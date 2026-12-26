@@ -12,13 +12,7 @@ use std::fmt::Write as _;
 
 const INVALID: &str = "Invalid or deeply nested Python. Use -q or read the original.";
 
-#[derive(Default)]
-pub struct Source {
-    pub body: String,
-    pub spans: Vec<(usize, usize)>,
-    pub hints: String,
-    pub missing: usize,
-}
+pub use crate::navigation::Source;
 
 #[derive(Default)]
 struct Definitions<'a> {

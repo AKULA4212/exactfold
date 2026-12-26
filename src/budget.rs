@@ -12,11 +12,13 @@ pub const MIN: usize = 80;
 pub struct Options<'a> {
     pub terms: &'a [String],
     pub context: usize,
+    pub view_budget: Option<usize>,
     pub first: usize,
     pub old: Option<(&'a str, &'a str)>,
     pub missing: bool,
     pub outline: Option<&'a str>,
     pub spans: Option<&'a [(usize, usize)]>,
+    pub fragments: Option<&'a [(usize, usize)]>,
     pub note: &'a str,
     pub structured: bool,
 }
@@ -25,11 +27,13 @@ impl Default for Options<'_> {
         Self {
             terms: &[],
             context: 2,
+            view_budget: None,
             first: 1,
             old: None,
             missing: false,
             outline: None,
             spans: None,
+            fragments: None,
             note: "",
             structured: true,
         }
@@ -203,13 +207,31 @@ pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String>
             .collect()
     } else if let Some(ranges) = opts.spans {
         scope = "definition excerpt".into();
-        let data = lines(s);
         let mut rows = Vec::new();
-        let mut last = 0;
-        for &(a, b) in ranges {
-            let start = last.max(a - 1);
-            rows.extend((start..b).map(|i| Row::new((i + 1).to_string(), data[i])));
-            last = last.max(b);
+        if let Some(clips) = opts.fragments {
+            ensure!(ranges.len() == clips.len(), "Invalid selection ranges");
+            for (&(a, _), &(i, j)) in ranges.iter().zip(clips) {
+                let body = s
+                    .get(i..j)
+                    .ok_or_else(|| anyhow::anyhow!("Invalid selection bounds"))?;
+                rows.extend(
+                    body.split_inclusive('\n')
+                        .enumerate()
+                        .map(|(k, line)| Row::new((a + k).to_string(), line)),
+                );
+            }
+        } else {
+            let data = lines(s);
+            let mut last = 0;
+            for &(a, b) in ranges {
+                ensure!(
+                    a >= 1 && a <= b && b <= data.len(),
+                    "Invalid selection ranges"
+                );
+                let start = last.max(a - 1);
+                rows.extend((start..b).map(|i| Row::new((i + 1).to_string(), data[i])));
+                last = last.max(b);
+            }
         }
         rows
     } else {

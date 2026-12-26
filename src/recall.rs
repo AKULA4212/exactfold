@@ -45,7 +45,12 @@ pub(super) fn save() -> Result<String> {
     let n = raw.split_inclusive('\n').count();
     let msg = format!("[saved {n} lines · {source} tokens · exactfold get {id}]\n");
     with_store(|db, _| {
-        db.save(&id, &raw, source)?;
+        db.save_as(
+            &id,
+            &raw,
+            source,
+            exactfold::navigation::Language::from_path(&args.file),
+        )?;
         if let Some(label) = args.key {
             db.track(&scoped_key(&label)?, &id, false)?;
         }

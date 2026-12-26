@@ -2,7 +2,9 @@ use anyhow::{Result, bail, ensure};
 use clap::Parser;
 use exactfold::{
     budget::{self, Options},
-    count, input, lines, render, repeat,
+    count, input, lines,
+    navigation::Language,
+    render, repeat,
     storage::{self, Store, digest, unchanged},
     text,
 };
@@ -21,7 +23,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT] [-b N] FILE...\n       exactfold save [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold save [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -49,10 +51,13 @@ struct Args {
     /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
     #[arg(long, group = "mode", value_name = "PATH")]
     pointer: Option<String>,
-    /// Show Python definitions and their line ranges.
+    /// Override filename or saved language for --outline or -s. Default for stdin is Python.
+    #[arg(long, value_enum)]
+    lang: Option<Language>,
+    /// Show code definitions or Markdown headings with line ranges.
     #[arg(long, group = "mode")]
     outline: bool,
-    /// Select Python definitions by name or qualified path. May repeat.
+    /// Select definitions by name, qualified path or Markdown heading. Repeat for OR.
     #[arg(short, long, group = "mode", value_name = "NAME")]
     symbol: Vec<String>,
     /// Include static same-file references with -s.
@@ -97,21 +102,25 @@ fn scoped_key(key: &str) -> Result<String> {
         .concat(),
     ))
 }
-fn valid_name(name: &str) -> bool {
-    name.split('.').all(|segment| {
-        let mut chars = segment.chars();
-        chars
-            .next()
-            .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
-            && chars.all(unicode_ident::is_xid_continue)
-    })
-}
-
 impl Args {
     fn check(&self) -> Result<()> {
         let cmd = self.file.as_str();
         let data = !matches!(cmd, "stats" | "init" | "purge");
         let get = cmd == "get";
+        if !get
+            && self
+                .lang
+                .or_else(|| Language::from_path(cmd))
+                .unwrap_or_default()
+                == Language::Python
+        {
+            ensure!(
+                self.symbol
+                    .iter()
+                    .all(|s| exactfold::navigation::valid_python(s)),
+                "Invalid Python name"
+            );
+        }
         if let Some(b) = self.budget {
             ensure!(
                 b >= budget::MIN && data && !self.only_count,
@@ -140,7 +149,8 @@ impl Args {
                 && (self.range.is_none() || get && !view_mode)
                 && (data || !view_mode)
                 && (data && !get || !write_mode)
-                && self.symbol.iter().all(|s| valid_name(s))
+                && (self.lang.is_none() || self.outline || !self.symbol.is_empty())
+                && self.symbol.iter().all(|s| !s.trim().is_empty())
                 && self.query.iter().all(|s| !s.is_empty())
                 && self.key.as_deref() != Some("")
                 && self.baseline.as_deref() != Some(""),
@@ -149,25 +159,48 @@ impl Args {
         Ok(())
     }
 
-    fn targeted(&self, s: &str, id: &str, header: bool) -> Result<Option<(&'static str, String)>> {
+    fn targeted(
+        &self,
+        lang: Option<Language>,
+        s: &str,
+        id: &str,
+        header: bool,
+    ) -> Result<Option<(&'static str, String)>> {
         if let Some(path) = &self.pointer {
             return render::json_selection(s, id, path, self.budget, header).map(Some);
         }
         if self.outline || !self.symbol.is_empty() {
-            return render::python_selection(s, id, &self.symbol, self.related, self.budget)
-                .map(Some);
+            return render::Selection::parse(
+                lang.unwrap_or_default(),
+                s,
+                &self.symbol,
+                self.related,
+            )?
+            .render(s, id, self.budget)
+            .map(Some);
         }
         Ok(None)
     }
 
     fn recall(&self, db: &Store, id: &str) -> Result<String> {
         let raw = db.require(id)?;
-        if let Some((_, out)) = self.targeted(&raw, id, false)? {
+        let lang = if self.lang.is_none() && (self.outline || !self.symbol.is_empty()) {
+            db.language(id)?
+        } else {
+            self.lang
+        };
+        if let Some((_, out)) = self.targeted(lang, &raw, id, false)? {
             db.record("read", 0, count(&out))?;
             return Ok(out);
         }
         if self.range.is_none() && self.query.is_empty() {
-            let (total, _) = db.costs(id, &raw)?;
+            // The token ledger is accounting data. Never use a stored
+            // estimate to decide whether to bypass an explicit output cap.
+            let total = if self.budget.is_some() {
+                count(&raw)
+            } else {
+                db.costs(id, &raw)?.0
+            };
             if self.budget.is_none_or(|b| total <= b) {
                 db.record("read", 0, total)?;
                 return Ok(raw);
@@ -229,11 +262,12 @@ impl Args {
 
     fn view(&self, db: &Store, s: String, thread: &str) -> Result<String> {
         let id = digest(&s);
+        let lang = self.lang.or_else(|| Language::from_path(&self.file));
         let cwd = env::current_dir()?;
         if let Some(label) = &self.baseline {
             ensure!(!s.is_empty(), "Refusing to checkpoint an empty source");
             let n = count(&s);
-            db.save(&id, &s, n)?;
+            db.save_as(&id, &s, n, lang)?;
             db.track(&scoped_key(label)?, &id, false)?;
             let msg = format!(
                 "[baseline stored: {} lines, exactfold get {id}]\n",
@@ -242,33 +276,41 @@ impl Args {
             db.record("baseline", n, count(&msg))?;
             return Ok(msg);
         }
-        if let Some((mode, out)) = self.targeted(&s, &id, true)? {
+        if let Some((mode, out)) = self.targeted(lang, &s, &id, true)? {
             let n = count(&s);
-            db.save(&id, &s, n)?;
+            db.save_as(&id, &s, n, lang)?;
             db.record(mode, n, count(&out))?;
             return Ok(out);
         }
         let key = self.key.as_deref().map(scoped_key).transpose()?;
-        let previous = if let Some(k) = &key {
-            db.previous(k)?
-        } else if let Some(against) = &self.against {
-            Some((against.clone(), db.require(against)?))
+        let prior_id = if let Some(k) = &key {
+            db.tracked_id(k)?
         } else {
-            None
+            self.against.clone()
+        };
+        let previous = match prior_id {
+            Some(prior) if prior == id => {
+                if db.confirm(&id, &s)? {
+                    let (a, b) = db.costs(&id, &s)?;
+                    if let Some(k) = &key {
+                        db.track(k, &id, true)?;
+                    }
+                    db.record("watch/unchanged", a, b)?;
+                    return Ok(unchanged(&id));
+                }
+                ensure!(self.against.is_none(), storage::MISSING);
+                None
+            }
+            Some(prior) => {
+                let value = db.fetch(&prior)?;
+                ensure!(value.is_some() || self.against.is_none(), storage::MISSING);
+                value.map(|s| (prior, s))
+            }
+            None => None,
         };
         let old = previous
             .as_ref()
             .map(|(id, text)| (id.as_str(), text.as_str()));
-        if let Some((_, before)) = old
-            && before == s
-        {
-            let (a, b) = db.costs(&id, &s)?;
-            if let Some(k) = &key {
-                db.track(k, &id, true)?;
-            }
-            db.record("watch/unchanged", a, b)?;
-            return Ok(unchanged(&id));
-        }
         let watch = key.is_some() || self.against.is_some();
         let scope = digest(cwd.as_os_str().as_bytes());
         let recent = !thread.is_empty() && !self.independent && !watch && self.query.is_empty();
@@ -283,6 +325,7 @@ impl Args {
             context: self.context,
             old,
             missing: watch && old.is_none(),
+            view_budget: self.budget,
             ..Default::default()
         };
         let mut view = render::render(&s, &id, &past, &salt, &opts);
@@ -311,7 +354,7 @@ impl Args {
             db.remember(&scope, &repeat::visible(&s, view.mode, &view.text, &salt))?;
         }
         if watch || view.mode != "raw" {
-            db.save(&id, &s, view.source)?;
+            db.save_as(&id, &s, view.source, lang)?;
         }
         if let Some(k) = key {
             db.track(&k, &id, false)?;

@@ -2,7 +2,9 @@
 //! correctness for an arbitrary size target. Only -b permits clipping.
 use crate::{
     budget::{self, Options},
-    compact, count, diff, json, python, repeat,
+    compact, count, diff, json,
+    navigation::{Language, Source},
+    repeat,
     storage::Fingerprint,
     text,
 };
@@ -13,6 +15,7 @@ pub struct View<'a> {
     pub mode: &'static str,
     pub text: Cow<'a, str>,
     pub source: usize,
+    ceiling: usize,
     pub shown: usize,
 }
 
@@ -22,8 +25,8 @@ impl<'a> View<'a> {
             return;
         }
         let text = format!("[{kind} · exactfold get {id}]\n{body}");
-        let n = count(&text);
-        if n < self.shown && self.source - n >= 36 && (self.source - n) * 10 >= self.source {
+        let limit = self.ceiling.min(self.shown.saturating_sub(1));
+        if let Some(n) = crate::tokens::within(&text, limit) {
             self.mode = kind;
             self.shown = n;
             self.text = Cow::Owned(text);
@@ -49,6 +52,9 @@ pub fn render<'a>(
         mode: "raw",
         text: Cow::Borrowed(s),
         source: a,
+        ceiling: a
+            .saturating_sub(36.max(a.div_ceil(10)))
+            .min(opts.view_budget.unwrap_or(usize::MAX)),
         shown: a,
     };
     if !opts.terms.is_empty() {
@@ -87,14 +93,13 @@ pub fn render<'a>(
         if let Some(v) = text::prefixes(&run) {
             best.consider(s, id, "prefix", v);
         }
-        if n >= 6
-            && let Some(v) = compact::series(s)
-        {
+        let allow_table =
+            matches!(run, Cow::Borrowed(_)) || run.chars().count() * 2 > s.chars().count();
+        let (table, series) = compact::number_views(s, allow_table, n >= 6);
+        if let Some(v) = series {
             best.consider(s, id, "series", v);
         }
-        if (matches!(run, Cow::Borrowed(_)) || run.chars().count() * 2 > s.chars().count())
-            && let Some(v) = text::numeric(s)
-        {
+        if let Some(v) = table {
             best.consider(s, id, "numeric", v);
         }
         if n < 10000 && s.chars().count() < 500000 {
@@ -140,42 +145,67 @@ pub fn json_selection(
     Ok(("JSON selection", display))
 }
 
-pub fn python_selection(
-    s: &str,
-    id: &str,
-    names: &[String],
-    related: bool,
-    budget: Option<usize>,
-) -> Result<(&'static str, String)> {
-    let data = python::source(s, names, related)?;
-    let mode = if names.is_empty() {
-        "python outline"
-    } else {
-        "python subset"
-    };
-    let complete = format!("[{mode} · exactfold get {id}]\n{}{}", data.body, data.hints);
-    let Some(limit) = budget.filter(|&b| count(&complete) > b) else {
-        return Ok((mode, complete));
-    };
-    let mut note = String::new();
-    if !data.hints.is_empty() {
-        let core = format!(
-            "[{mode} · hints omitted · exactfold get {id}]\n{}",
-            data.body
+/// Apply the same complete/preview rules to every language and to packs.
+/// The source is parsed once even if a pack needs a smaller final allocation.
+pub struct Selection {
+    pub lang: Language,
+    pub data: Source,
+    pub outline: bool,
+}
+impl Selection {
+    pub fn parse(lang: Language, s: &str, names: &[String], related: bool) -> Result<Self> {
+        Ok(Self {
+            lang,
+            data: lang.source(s, names, related)?,
+            outline: names.is_empty(),
+        })
+    }
+
+    pub fn render(
+        &self,
+        s: &str,
+        id: &str,
+        budget: Option<usize>,
+    ) -> Result<(&'static str, String)> {
+        let mode = match (self.lang, self.outline) {
+            (Language::Python, true) => "python outline",
+            (Language::Python, false) => "python subset",
+            (Language::Markdown, true) => "markdown outline",
+            (Language::Markdown, false) => "markdown subset",
+            (_, true) => "code outline",
+            (_, false) => "code subset",
+        };
+        let kind = if self.outline { "outline" } else { "subset" };
+        let title = format!("{} {kind}", self.lang.as_str());
+        let data = &self.data;
+        let complete = format!(
+            "[{title} · exactfold get {id}]\n{}{}",
+            data.body, data.hints
         );
-        if count(&core) <= limit {
-            return Ok((mode, core));
+        let Some(limit) = budget.filter(|&b| count(&complete) > b) else {
+            return Ok((mode, complete));
+        };
+        let mut note = String::new();
+        if !data.hints.is_empty() {
+            let core = format!(
+                "[{title} · hints omitted · exactfold get {id}]\n{}",
+                data.body
+            );
+            if count(&core) <= limit {
+                return Ok((mode, core));
+            }
+            note.push_str(" · hints omitted");
         }
-        note.push_str(" · hints omitted");
+        if data.missing > 0 {
+            note.push_str(&format!(" · {} missing", data.missing));
+        }
+        let opts = Options {
+            note: &note,
+            outline: self.outline.then_some(&data.body),
+            spans: (!self.outline).then_some(&data.spans),
+            fragments: (!data.fragments.is_empty()).then_some(&data.fragments),
+            ..Default::default()
+        };
+        Ok(("preview", budget::preview(s, id, limit, opts)?))
     }
-    if data.missing > 0 {
-        note.push_str(&format!(" · {} missing", data.missing));
-    }
-    let opts = Options {
-        note: &note,
-        outline: names.is_empty().then_some(&data.body),
-        spans: (!names.is_empty()).then_some(&data.spans),
-        ..Default::default()
-    };
-    Ok(("preview", budget::preview(s, id, limit, opts)?))
 }

@@ -179,48 +179,67 @@ impl<'a> Field<'a> {
                 else {
                     return false;
                 };
-                format!("{v:0width$}") == actual
+                // Match Rust's zero padding without allocating a temporary
+                // decimal string for each cell. The sign counts toward width.
+                let digits = v
+                    .unsigned_abs()
+                    .checked_ilog10()
+                    .map_or(1, |n| n as usize + 1);
+                actual.len() == width.max(digits + usize::from(v < 0))
+                    && actual.starts_with('-') == (v < 0)
+                    && !actual.starts_with('+')
+                    && actual.parse::<i64>() == Ok(v)
             }
         }
     }
 }
 
-type Parts<'a> = (Vec<&'a str>, Vec<&'a str>);
-
-fn parts(row: &str) -> Option<Parts<'_>> {
-    if row.len() > 2048
-        || !row.ends_with('\n')
-        || row.contains(['#', '\x1b'])
-        || row.trim_end_matches("\r\n").contains('\r')
-        || !row.bytes().any(|b| b.is_ascii_digit())
-        || text::critical(row).is_some()
-    {
-        return None;
-    }
-    text::numbers(row)
+/// Build both views during the same number scan. Copy untouched input only
+/// if the candidate actually shortens at least one group.
+#[derive(Default)]
+struct Edits {
+    out: String,
+    copied: usize,
 }
 
-fn combine(shape: &[&str], rows: &[Vec<&str>], out: &mut String) {
-    let literal = |row: &[&str], out: &mut String| {
-        out.push_str(shape[0]);
-        for (i, num) in row.iter().enumerate() {
-            out.push_str(num);
-            out.push_str(shape[i + 1]);
+impl Edits {
+    fn replace(&mut self, s: &str, start: usize, end: usize, replacement: &str) {
+        self.out.push_str(&s[self.copied..start]);
+        self.out.push_str(replacement);
+        self.copied = end;
+    }
+    fn finish(mut self, s: &str) -> Option<String> {
+        if self.copied == 0 {
+            return None;
         }
-    };
+        self.out.push_str(&s[self.copied..]);
+        Some(self.out)
+    }
+}
+
+fn combine(s: &str, shape: &[&str], rows: &[Vec<&str>], offsets: &[usize], out: &mut Edits) {
     let mut i = 0;
+    let mut fields = Vec::with_capacity(rows[0].len());
     while i + 6 <= rows.len() {
-        let fields = rows[i]
-            .iter()
-            .zip(&rows[i + 1])
-            .map(|(&a, &b)| Field::from_pair(a, b))
-            .collect::<Option<Vec<_>>>();
-        let Some(fields) = fields.filter(|f| f.iter().any(|x| matches!(x, Field::Integer { .. })))
-        else {
-            literal(&rows[i], out);
+        fields.clear();
+        let mut varies = false;
+        for (&a, &b) in rows[i].iter().zip(&rows[i + 1]) {
+            let Some(field) = Field::from_pair(a, b) else {
+                break;
+            };
+            let j = fields.len();
+            // The sixth row must match before this can pay off. This is a
+            // cheap early rejection for oscillating fields such as worker IDs.
+            if !field.matches(5, rows[i + 5][j]) {
+                break;
+            }
+            varies |= matches!(field, Field::Integer { .. });
+            fields.push(field);
+        }
+        if !varies || fields.len() != rows[i].len() {
             i += 1;
             continue;
-        };
+        }
         let mut end = i + 2;
         while end < rows.len()
             && fields
@@ -231,7 +250,6 @@ fn combine(shape: &[&str], rows: &[Vec<&str>], out: &mut String) {
             end += 1;
         }
         if end - i < 6 {
-            literal(&rows[i], out);
             i += 1;
             continue;
         }
@@ -257,48 +275,85 @@ fn combine(shape: &[&str], rows: &[Vec<&str>], out: &mut String) {
             }
             section.push_str(shape[j + 1]);
         }
-        let previous = out.len();
-        for row in &rows[i..end] {
-            literal(row, out);
-        }
-        if section.len() < out.len() - previous && count(&section) < count(&out[previous..]) {
-            out.truncate(previous);
-            out.push_str(&section);
+        let raw = &s[offsets[i]..offsets[end]];
+        if section.len() < raw.len() && crate::tokens::exceeds(raw, count(&section)) {
+            out.replace(s, offsets[i], offsets[end], &section);
         }
         i = end;
-    }
-    for row in &rows[i..] {
-        literal(row, out);
     }
 }
 
 /// Compress only exact arithmetic progressions. A row outside the sequence
 /// always ends that sequence. Preserve constant spellings and line endings.
 pub fn series(s: &str) -> Option<String> {
-    if !s.bytes().any(|c| c.is_ascii_digit()) {
-        return None;
+    number_views(s, false, true).1
+}
+
+pub(crate) fn number_views(
+    s: &str,
+    table: bool,
+    progression: bool,
+) -> (Option<String>, Option<String>) {
+    if (!table && !progression) || !s.bytes().any(|b| b.is_ascii_digit()) {
+        return (None, None);
     }
-    let mut out = String::new();
     let mut shape = Vec::new();
-    let mut rows = Vec::new();
-    let (mut begin, mut end) = (0, 0);
+    let mut values = Vec::new();
+    let mut offsets = vec![0];
+    let mut end = 0;
+    let (mut charts, mut series) = (Edits::default(), Edits::default());
+    let (mut chart_start, mut series_start) = (None, None);
     for line in s.split_inclusive('\n').chain(std::iter::once("")) {
-        let (next, row) = parts(line).unwrap_or_default();
-        if shape != next || rows.len() == 100_000 {
-            if rows.len() >= 6 {
-                combine(&shape, &rows, &mut out);
-            } else {
-                out.push_str(&s[begin..end]);
-            }
-            begin = end;
-            rows.clear();
-            shape = next;
+        let mut can_series = progression
+            && line.len() <= 2048
+            && line.ends_with('\n')
+            && !line.trim_end_matches("\r\n").contains('\r');
+        let mut can_table = table
+            && line.len() >= 16
+            && (16..=2048).contains(&line.chars().count())
+            && !line.contains("\r\r");
+        let (next, row) = if (can_series || can_table) && !line.contains(['#', '\x1b']) {
+            text::numbers(line)
+                .filter(|_| text::critical(line).is_none())
+                .unwrap_or_default()
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        can_series &= !row.is_empty();
+        can_table = can_table
+            && !row.is_empty()
+            && next.iter().map(|x| x.chars().count()).sum::<usize>() >= 12;
+        let different = next != shape || values.len() >= 100_000;
+        if (different || !can_table)
+            && let Some(from) = chart_start.take()
+            && let Some(view) = text::numeric_group(&shape, &values[from..])
+            && view.chars().count() < s[offsets[from]..end].chars().count()
+        {
+            charts.replace(s, offsets[from], end, &view);
         }
-        if !row.is_empty() {
-            rows.push(row);
+        if (different || !can_series)
+            && let Some(from) = series_start.take()
+            && values.len() - from >= 6
+        {
+            combine(s, &shape, &values[from..], &offsets[from..], &mut series);
+        }
+        if different {
+            shape = next;
+            values.clear();
+            offsets.clear();
+            offsets.push(end);
+        }
+        if can_table {
+            chart_start.get_or_insert(values.len());
+        }
+        if can_series {
+            series_start.get_or_insert(values.len());
         }
         end += line.len();
+        if !row.is_empty() {
+            values.push(row);
+            offsets.push(end);
+        }
     }
-    out.push_str(&s[begin..end]);
-    (out.len() < s.len()).then_some(out)
+    (charts.finish(s), series.finish(s))
 }

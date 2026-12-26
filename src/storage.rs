@@ -127,6 +127,9 @@ pub fn open() -> Result<Connection> {
       CREATE TABLE IF NOT EXISTS token_counts(ns TEXT,id TEXT,source INTEGER,receipt INTEGER,PRIMARY KEY(ns,id));
       CREATE TRIGGER IF NOT EXISTS prune_costs AFTER DELETE ON cache
       BEGIN DELETE FROM token_counts WHERE ns=OLD.ns AND id=OLD.id; END;
+      CREATE TABLE IF NOT EXISTS languages(ns TEXT,id TEXT,lang TEXT,PRIMARY KEY(ns,id));
+      CREATE TRIGGER IF NOT EXISTS prune_language AFTER DELETE ON cache
+      BEGIN DELETE FROM languages WHERE ns=OLD.ns AND id=OLD.id; END;
       CREATE TABLE IF NOT EXISTS track(ns TEXT,k TEXT,id TEXT,ts REAL,PRIMARY KEY(ns,k));
       CREATE TABLE IF NOT EXISTS recent(ns TEXT,scope TEXT,ts REAL,hashes BLOB);
       CREATE TABLE IF NOT EXISTS metrics(ns TEXT,mode TEXT,calls INTEGER,src INTEGER,dst INTEGER,PRIMARY KEY(ns,mode));
@@ -192,14 +195,21 @@ impl Store<'_> {
             .optional()?)
     }
     pub fn purge(&self) -> Result<String> {
-        for name in ["track", "cache", "token_counts", "metrics", "recent"] {
+        for name in [
+            "track",
+            "cache",
+            "token_counts",
+            "languages",
+            "metrics",
+            "recent",
+        ] {
             self.db
                 .execute(&format!("DELETE FROM {name} WHERE ns=?"), [&self.ns])?;
         }
         Ok("Cleared this session.\n".to_owned())
     }
 
-    pub fn fetch(&self, id: &str) -> Result<Option<String>> {
+    fn inflate(&self, id: &str) -> Result<Option<Vec<u8>>> {
         let blob: Option<Vec<u8>> = self
             .db
             .query_row(
@@ -221,6 +231,24 @@ impl Store<'_> {
             CORRUPT
         );
         raw.truncate(decoder.total_out() as usize);
+        Ok(Some(raw))
+    }
+
+    /// The caller has already checked the live input and computed its ID.
+    /// Require every decompressed byte to match it, including line endings.
+    /// No snapshot data leaves through this path.
+    pub fn confirm(&self, id: &str, validated: &str) -> Result<bool> {
+        let Some(raw) = self.inflate(id)? else {
+            return Ok(false);
+        };
+        ensure!(raw == validated.as_bytes(), CORRUPT);
+        Ok(true)
+    }
+
+    pub fn fetch(&self, id: &str) -> Result<Option<String>> {
+        let Some(raw) = self.inflate(id)? else {
+            return Ok(None);
+        };
         ensure!(digest(&raw) == id, CORRUPT);
         let Ok(s) = String::from_utf8(raw) else {
             bail!(CORRUPT)
@@ -233,6 +261,39 @@ impl Store<'_> {
 
     pub fn require(&self, id: &str) -> Result<String> {
         self.fetch(id)?.ok_or_else(|| anyhow::anyhow!(MISSING))
+    }
+
+    /// Store only a known language, never a path. Existing 0.3 databases
+    /// stay readable in both directions. Deleting a snapshot clears its hint.
+    pub fn save_as(
+        &self,
+        id: &str,
+        s: &str,
+        source: usize,
+        lang: Option<crate::navigation::Language>,
+    ) -> Result<()> {
+        self.save(id, s, source)?;
+        if let Some(lang) = lang {
+            self.db.execute(
+                "REPLACE INTO languages VALUES(?,?,?)",
+                params![self.ns, id, lang.as_str()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn language(&self, id: &str) -> Result<Option<crate::navigation::Language>> {
+        let name: Option<String> = self
+            .db
+            .query_row(
+                "SELECT lang FROM languages WHERE ns=? AND id=?",
+                params![self.ns, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(name
+            .as_deref()
+            .and_then(crate::navigation::Language::stored))
     }
 
     pub fn save(&self, id: &str, s: &str, source: usize) -> Result<()> {
@@ -291,16 +352,6 @@ impl Store<'_> {
             params![self.ns, k, id, t],
         )?;
         Ok(())
-    }
-
-    pub fn previous(&self, k: &str) -> Result<Option<(String, String)>> {
-        let id = self.tracked_id(k)?;
-        if let Some(id) = id
-            && let Some(s) = self.fetch(&id)?
-        {
-            return Ok(Some((id, s)));
-        }
-        Ok(None)
     }
 
     pub fn record(&self, mode: &str, a: usize, b: usize) -> Result<()> {

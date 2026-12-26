@@ -221,7 +221,7 @@ pub fn numbers(line: &str) -> Option<(Vec<&str>, Vec<&str>)> {
     Some((fragments, values))
 }
 
-fn numeric_group(shape: &[&str], rows: &[Vec<&str>]) -> Option<String> {
+pub(crate) fn numeric_group(shape: &[&str], rows: &[Vec<&str>]) -> Option<String> {
     if rows.len() < 5 || !shape.last()?.ends_with('\n') {
         return None;
     }
@@ -257,50 +257,7 @@ fn numeric_group(shape: &[&str], rows: &[Vec<&str>]) -> Option<String> {
 }
 
 pub fn numeric(s: &str) -> Option<String> {
-    if !s.bytes().any(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let mut shape = Vec::new();
-    let mut values = Vec::new();
-    let mut start = 0;
-    let mut end = 0;
-    let mut out = String::new();
-    let mut packed = false;
-    for line in s.split_inclusive('\n').chain(std::iter::once("")) {
-        let parts = if line.len() >= 16
-            && (16..=2048).contains(&line.chars().count())
-            && !line.contains(['#', '\x1b'])
-            && !line.contains("\r\r")
-        {
-            numbers(line).filter(|(shape, _)| {
-                shape.iter().map(|x| x.chars().count()).sum::<usize>() >= 12
-                    && critical(line).is_none()
-            })
-        } else {
-            None
-        };
-        let (current, row) = parts.unwrap_or_default();
-        if current != shape {
-            let raw = &s[start..end];
-            if let Some(view) =
-                numeric_group(&shape, &values).filter(|v| v.chars().count() < raw.chars().count())
-            {
-                packed = true;
-                out.push_str(&view);
-            } else {
-                out.push_str(raw);
-            }
-            shape = current;
-            start = end;
-            values.clear();
-        }
-        if !row.is_empty() {
-            values.push(row);
-        }
-        end += line.len();
-    }
-    out.push_str(&s[start..end]);
-    packed.then_some(out)
+    crate::compact::number_views(s, true, false).0
 }
 
 pub fn runs(s: &str) -> Cow<'_, str> {

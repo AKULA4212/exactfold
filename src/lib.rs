@@ -35,8 +35,12 @@ impl<'a> Row<'a> {
     }
 }
 pub mod budget;
+mod markdown;
+pub mod navigation;
 pub mod python;
 mod rank;
 pub mod render;
 pub mod repeat;
+#[cfg(feature = "syntax")]
+mod syntax;
 pub mod text;
