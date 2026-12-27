@@ -354,3 +354,36 @@ fn selectors_cover_code_queries_json_and_caps() {
     );
     assert!(content(&long[0], true).contains("exceeds budget"));
 }
+
+#[test]
+fn patch_selectors_read_only_the_requested_project_file() {
+    let dir = Sandbox::new();
+    let x =
+        "diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -5 +5 @@\n-early\n+later\n";
+    let y = "diff --git a/meta b/meta\n--- a/meta\n+++ b/meta\n@@ -1 +1 @@\n-left\n+right\n";
+    let data = format!("{x}{y}");
+    file(&dir, "changes.patch", &data);
+    file(&dir, "lib.rs", "Contents on disk differ from patch.");
+    let rev = digest(&data);
+    let list = run(
+        &dir,
+        &[
+            call(1, json!({"path":"changes.patch","outline":true})),
+            call(
+                2,
+                json!({"path":"changes.patch","symbol":"lib.rs","rev":rev}),
+            ),
+            call(
+                3,
+                json!({"path":"changes.patch","symbol":"other.rs","rev":rev}),
+            ),
+        ],
+    );
+    let overview = content(&list[0], false);
+    assert!(overview.contains("L1:6 \"lib.rs\"") && overview.contains("L7:12 \"meta\""));
+    let block = content(&list[1], false);
+    assert!(block.contains(&format!("rev={rev}")));
+    assert_eq!(block.split_once('\n').unwrap().1, x);
+    assert!(!content(&list[2], true).contains("lib.rs"));
+    assert!(!dir.file().exists());
+}

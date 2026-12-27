@@ -172,3 +172,85 @@ fn rare_edits_survive_a_mechanical_rename() {
         "{v}"
     );
 }
+
+#[test]
+fn patch_index_and_exact_selections_preserve_paths_and_offsets() {
+    let dir = Sandbox::new();
+    let a = format!("{}@@ -4 +4 @@\n-early\n+new\n", start("src/mod.rs"));
+    let b = format!(
+        "{}@@ -8 +8 @@\n-older\n+later\n",
+        start("пример с пробелами.rs")
+    );
+    let c = format!("{}@@ -9 +9 @@\n-old\n+new\n", start("src/item.rs"));
+    let s = format!("{a}{b}{c}");
+    let id = digest(&s);
+    let list = dir.ok(&["--outline"], &s);
+    assert_eq!(
+        list,
+        format!(
+            "[diff outline · exactfold get {id}]\nL1:7 \"src/mod.rs\" -1 +1\nL8:14 \"пример с пробелами.rs\" -1 +1\nL15:21 \"src/item.rs\" -1 +1\n"
+        )
+    );
+    let selected = dir.ok(
+        &[
+            "get",
+            &id,
+            "-s",
+            "src/item.rs",
+            "-s",
+            "src/mod.rs",
+            "-s",
+            "src/item.rs",
+        ],
+        "",
+    );
+    assert_eq!(selected.split_once('\n').unwrap().1, format!("{a}{c}"));
+    let unicode = dir.ok(&["get", "last", "-s", "пример с пробелами.rs"], "");
+    assert_eq!(unicode.split_once('\n').unwrap().1, b);
+    assert_eq!(dir.ok(&["get", "last", "8:14"], ""), b);
+    assert_eq!(dir.ok(&["-s", "пример с пробелами.rs"], &s), unicode);
+    assert_eq!(dir.ok(&["--lang", "patch", "--outline"], &s), list);
+    assert_eq!(dir.ok(&["get", &id], ""), s);
+    dir.bad(&["get", "last", "-s", "src/item.rs", "-s", "src/oops"], b"");
+    dir.bad(&["get", "last", "-s", "item.rs"], b"");
+    dir.bad(&["get", "last", "-s", "src/item.rs", "--related"], b"");
+    dir.bad(&["-s", "src/mod.rs"], format!("{a}{a}").as_bytes());
+    assert_eq!(dir.ok(&["get", &id], ""), s);
+}
+
+#[test]
+fn narrowed_git_previews_keep_the_original_patch_coordinates() {
+    let dir = Sandbox::new();
+    let a = format!("{}@@ -1 +1 @@\n-initial\n+first\n", start("a.rs"));
+    let mut b = start("b.rs");
+    for i in 1..=90 {
+        let n = i * 100;
+        b.push_str(&format!(
+            "@@ -{n} +{n} @@\n-old code for item {i}\n+new code for item {i}\n"
+        ));
+    }
+    let raw = format!("{a}{b}{a}");
+    let id = digest(&raw);
+    dir.ok(&["save"], &raw);
+    for cap in ["120", "240", "400"] {
+        let v = dir.ok(&["get", &id, "-s", "b.rs", "-b", cap], "");
+        assert!(v.starts_with("[preview git · 1/1 selected files"), "{v}");
+        assert!(v.contains("L8:281 \"b.rs\" -90 +90\n"));
+        assert!(!v.contains("a.rs") && v.contains(&id) && count(&v) <= cap.parse().unwrap());
+        assert_eq!(dir.ok(&["get", &id, "8:281", "-b", cap], ""), v);
+        let cut = dir.ok(&["get", &id, "8:278", "-b", cap], "");
+        assert!(!cut.starts_with("[preview git"), "truncated section {cut}");
+    }
+    assert_eq!(dir.ok(&["get", &id, "8:281"], ""), b);
+    assert_eq!(dir.ok(&["get", &id], ""), raw);
+}
+
+#[test]
+fn patch_selectors_require_recognized_input_before_storing_anything() {
+    let dir = Sandbox::new();
+    let s = format!("{}@@ -5 +5 @@\n-incomplete\n", start("x.rs"));
+    dir.bad(&["--outline"], s.as_bytes());
+    dir.bad(&["-s", "x.rs"], s.as_bytes());
+    dir.bad(&["--lang", "diff", "--outline"], b"not a Git patch\n");
+    assert!(!dir.file().exists());
+}

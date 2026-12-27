@@ -195,3 +195,78 @@ fn sgr_in_the_middle_of_an_alert_does_not_hide_its_position() {
         exactfold::input::validate(&out).unwrap();
     }
 }
+
+#[test]
+fn pytest_locations_and_values_survive_captured_progress() {
+    let source = format!(
+        "============================= test session starts ==============================\n{}\
+         =================================== FAILURES ===================================\n\
+         ________________________________ test_invoice ________________________________\n\
+         E       assert 87345 == 17934\n\
+         test_store.py:67: AssertionError\n\
+         ----------------------------- Captured stdout call -----------------------------\n{}\
+         =========================== short test summary info ============================\n\
+         FAILED test_store.py::test_invoice - assert 87345 == 17934\n\
+         ========================= 1 failed, 103 passed in 0.7s =========================\n",
+        "test_store.py::test_catalog PASSED\n".repeat(103),
+        "worker has 0 failures, 0 errors\n".repeat(300)
+    );
+    let out = preview(&source, 120);
+    for fact in [
+        "test_invoice",
+        "87345",
+        "17934",
+        "test_store.py:67",
+        "1 failed, 103 passed",
+    ] {
+        assert!(out.contains(fact), "{fact}: {out}");
+    }
+}
+
+#[test]
+fn pytest_without_summary_retains_the_assertion() {
+    let source = format!(
+        "{}=================================== FAILURES ===================================\n\
+         ______________________________ test_sync ______________________________\n\
+         E       assert 'p-350' == 'p-837'\n\
+         test_store.py:72: AssertionError\n\
+         ======================== 1 failed, 200 passed in 1.5s ========================\n",
+        "test_store.py::test_list PASSED\n".repeat(200)
+    );
+    let out = preview(&source, 110);
+    for fact in [
+        "test_sync",
+        "p-350",
+        "p-837",
+        "test_store.py:72",
+        "1 failed, 200 passed",
+    ] {
+        assert!(out.contains(fact), "{fact}: {out}");
+    }
+}
+
+#[test]
+fn pytest_does_not_spend_every_token_on_one_giant_summary_row() {
+    let dump = "xx".repeat(512);
+    let mut source =
+        "============================== FAILURES ==============================\n".to_string();
+    let mut summary =
+        "=================== short test summary info ===================\n".to_string();
+    for (name, line) in [("test_sort", 71), ("test_score", 97), ("test_send", 168)] {
+        source.push_str(&format!(
+            "________________ {name} ________________\ncore.py:{line}: in {name}\nE   AssertionError: failed to find {name} in '{dump}'\n"
+        ));
+        summary.push_str(&format!(
+            "FAILED core.py::Suite::{name} - AssertionError: failed to find {name} in '{dump}'\n"
+        ));
+    }
+    source.push_str(&summary);
+    let out = preview(&source, 90);
+    for fact in [
+        "core.py:71: in test_sort",
+        "core.py:97: in test_score",
+        "core.py:168: in test_send",
+    ] {
+        assert!(out.contains(fact), "{fact}: {out}");
+    }
+}
