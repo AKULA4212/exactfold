@@ -289,6 +289,7 @@ class Runner:
             shown=shown,
             coordinates=checked,
             structured=int(view.startswith("[preview git · ")),
+            partial=int(view.startswith("[preview ")),
         )
 
 
