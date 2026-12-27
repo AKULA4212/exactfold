@@ -1,18 +1,19 @@
 //! Single-pass substitutions for frequent, single-line phrases. No external
 //! dictionary or hidden previous message is needed to read the result.
-use crate::{Row, count, evidence, quote, rank, text};
+use crate::{Row, count, quote, rank, text};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-const SEED: usize = 16;
+const SEED: usize = 9;
 const MAX_SPAN: usize = 192;
 const MAX_KEYS: usize = 24_000;
-const KEYS: [&str; 10] = [
-    "[A]", "[B]", "[C]", "[D]", "[E]", "[F]", "[G]", "[H]", "[I]", "[J]",
-];
+// Prefer non-letter marks. Letters could disappear into identifiers, and
+// checkmarks could make failing tests look successful. Skip marks already
+// present in the input, even inside a quoted value or an unrelated comment.
+const KEYS: [&str; 10] = ["◆", "●", "▲", "■", "★", "※", "◎", "△", "□", "◇"];
 
 fn word(b: u8) -> bool {
-    !b.is_ascii() || b.is_ascii_alphanumeric()
+    !b.is_ascii() || b.is_ascii_alphanumeric() || b == b'_'
 }
 
 fn boundary(s: &str, i: usize) -> bool {
@@ -83,7 +84,7 @@ fn candidates(s: &str) -> Option<Vec<(usize, &str)>> {
     let mut ranked = choices
         .into_iter()
         .filter_map(|(_, chunk, n)| {
-            let score = (count(chunk).saturating_sub(2) * n).saturating_sub(6);
+            let score = (count(chunk).saturating_sub(1) * n).saturating_sub(6);
             (score >= 6).then_some((score, chunk))
         })
         .collect::<Vec<_>>();
@@ -96,9 +97,7 @@ fn protect(s: &str) -> Vec<bool> {
     let mut at = 0;
     for line in s.split_inclusive('\n') {
         let end = at + line.len();
-        if line.len() >= SEED
-            && (text::critical(line).is_some() || evidence::extra_failure(line).is_some())
-        {
+        if line.len() >= SEED && text::protect(line) {
             covered[at..end].fill(true);
         }
         at = end;
@@ -123,7 +122,7 @@ fn protect(s: &str) -> Vec<bool> {
 }
 
 /// Self-contained legend using only names absent from the source. These
-/// fixed-length names cannot be created by adjoining other names. Expansion
+/// single-scalar names cannot be created by adjoining other names. Expansion
 /// is therefore literal and order independent, even without a final newline.
 pub fn phrases(s: &str) -> Option<String> {
     if !(300..=160 * 1024).contains(&s.len()) || s.contains('\x1b') {
@@ -143,7 +142,7 @@ pub fn phrases(s: &str) -> Option<String> {
                 positions.push(start);
             }
         }
-        if positions.len() < 2 || count(phrase).saturating_sub(2) * (positions.len() - 1) < 12 {
+        if positions.len() < 2 || count(phrase).saturating_sub(1) * (positions.len() - 1) < 9 {
             continue;
         }
         let Some(key) = names.next() else {

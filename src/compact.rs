@@ -114,7 +114,7 @@ pub fn paths(s: &str) -> Option<String> {
     let mut body = String::new();
     let mut used = [0_usize; 4];
     for line in s.split_inclusive('\n') {
-        if !line.contains('/') || text::critical(line).is_some() {
+        if !line.contains('/') || text::protect(line) {
             body.push_str(line);
             continue;
         }
@@ -314,7 +314,7 @@ pub(crate) fn number_views(
             && !line.contains("\r\r");
         let (next, row) = if (can_series || can_table) && !line.contains(['#', '\x1b']) {
             text::numbers(line)
-                .filter(|_| text::critical(line).is_none())
+                .filter(|_| !text::protect(line))
                 .unwrap_or_default()
         } else {
             (Vec::new(), Vec::new())

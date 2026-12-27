@@ -1,8 +1,8 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use clap::Parser;
 use exactfold::{
     budget::{self, Options},
-    count, input, lines,
+    count, input,
     navigation::Language,
     render, repeat,
     storage::{self, Store, digest, unchanged},
@@ -18,6 +18,7 @@ mod cost;
 mod mcp;
 mod pack;
 mod project;
+mod ranges;
 mod reader;
 mod recall;
 mod runner;
@@ -27,7 +28,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -85,6 +86,9 @@ struct Args {
     id: Option<String>,
     #[arg(value_name = "FIRST:LAST")]
     range: Option<String>,
+    /// Exact 1-based Unicode scalar range for get, across the snapshot or within one selected line.
+    #[arg(long, value_name = "A:B")]
+    chars: Option<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -200,7 +204,7 @@ impl Args {
         ensure!(
             get == self.id.is_some()
                 && self.id.as_deref().is_none_or(valid_ref)
-                && (self.range.is_none() || get && !view_mode)
+                && ((self.range.is_none() && self.chars.is_none()) || get && !view_mode)
                 && (data || !view_mode)
                 && (data && !get || !write_mode)
                 && (self.lang.is_none() || self.outline || !self.symbol.is_empty())
@@ -247,69 +251,73 @@ impl Args {
             db.record("read", 0, count(&out))?;
             return Ok(out);
         }
-        if self.range.is_none() && self.query.is_empty() {
-            // The token ledger is accounting data. Never use a stored
-            // estimate to decide whether to bypass an explicit output cap.
-            let total = if self.budget.is_some() {
-                count(&raw)
-            } else {
-                db.costs(id, &raw)?.0
+        if let Some(interval) = &self.chars {
+            let input = match &self.range {
+                Some(r) => {
+                    let (a, b) = ranges::endpoints(r)?;
+                    ensure!(a == b, "Use a single line N:N with --chars, or omit N:N");
+                    ranges::exact(&raw, r, true)?
+                }
+                None => &raw,
             };
-            if self.budget.is_none_or(|b| total <= b) {
-                db.record("read", 0, total)?;
-                return Ok(raw);
-            }
-        }
-        let mut first = 1;
-        let mut s = raw.as_str();
-        if let Some(interval) = &self.range {
-            let Some((x, y)) = interval.split_once(':') else {
-                bail!("Use 1-based FIRST:LAST")
-            };
-            let index = |t: &str| -> Result<usize> {
-                ensure!(
-                    !t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()),
-                    "Use 1-based FIRST:LAST"
-                );
-                t.parse()
-                    .map_err(|_| anyhow::anyhow!("Use 1-based FIRST:LAST"))
-            };
-            first = index(x)?;
-            let last = index(y)?;
-            ensure!(first <= last, "Use 1-based FIRST:LAST");
-            let data = lines(s);
-            ensure!(first <= data.len(), "Range outside snapshot");
-            let start = data[..first - 1]
-                .iter()
-                .map(|line| line.len())
-                .sum::<usize>();
-            let len = data[first - 1..last.min(data.len())]
-                .iter()
-                .map(|line| line.len())
-                .sum::<usize>();
-            s = &s[start..start + len];
-        }
-        let mut out = if self.query.is_empty() {
-            s.to_owned()
-        } else {
-            text::select(s, &self.query, self.context)
-        };
-        if let Some(limit) = self.budget
-            && count(&out) > limit
-        {
-            out = budget::preview(
-                s,
-                id,
-                limit,
-                Options {
-                    terms: &self.query,
-                    context: self.context,
-                    first,
-                    structured: self.range.is_none(),
-                    ..Default::default()
+            let part = ranges::exact(input, interval, false)?;
+            let n = exactfold::tokens::within(part, self.budget.unwrap_or(usize::MAX)).ok_or_else(
+                || {
+                    anyhow::anyhow!(
+                        "Exact range exceeds budget. Narrow --chars or raise the budget."
+                    )
                 },
             )?;
+            db.record("read", 0, n)?;
+            return Ok(part.to_owned());
         }
+        let opts = Options {
+            terms: &self.query,
+            context: self.context,
+            view_budget: self.budget,
+            ..Default::default()
+        };
+        if !self.query.is_empty() {
+            let (_, out, n) = render::matches(&raw, id, opts, false)?;
+            db.record("read", 0, n)?;
+            return Ok(out);
+        }
+        let (s, first) = if let Some(interval) = &self.range {
+            // Legacy line ranges with a high endpoint past EOF stop at
+            // the last available line. Only strict --chars rejects overshoot.
+            let (first, last) = ranges::endpoints(interval)?;
+            let mut rows = raw.split_inclusive('\n');
+            let start = rows.by_ref().take(first - 1).map(str::len).sum::<usize>();
+            ensure!(start < raw.len(), "Range outside snapshot");
+            let len = rows.take(last - first + 1).map(str::len).sum::<usize>();
+            (&raw[start..start + len], first)
+        } else {
+            (raw.as_str(), 1)
+        };
+        // Stored estimates never decide whether to bypass an explicit cap.
+        let amount = match self.budget {
+            Some(limit) => exactfold::tokens::within(s, limit),
+            None if self.range.is_none() => Some(db.costs(id, &raw)?.0),
+            None => Some(count(s)),
+        };
+        if let Some(n) = amount {
+            db.record("read", 0, n)?;
+            return Ok(if self.range.is_none() {
+                raw
+            } else {
+                s.to_owned()
+            });
+        }
+        let out = budget::preview(
+            s,
+            id,
+            self.budget.unwrap(),
+            Options {
+                first,
+                structured: self.range.is_none(),
+                ..opts
+            },
+        )?;
         db.record("read", 0, count(&out))?;
         Ok(out)
     }

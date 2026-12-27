@@ -2,6 +2,7 @@
 //! records are shown. They never substitute text from another record.
 use crate::{
     Row,
+    input::strip_ansi,
     text::{critical, fold_case, numbers, query_offset, severe as hard},
 };
 use regex::Regex;
@@ -14,14 +15,6 @@ macro_rules! re {
         static RX: LazyLock<Regex> = LazyLock::new(|| Regex::new($s).unwrap());
         &*RX
     }};
-}
-
-pub(super) fn strip_ansi(s: &str) -> Cow<'_, str> {
-    if s.contains('\x1b') {
-        re!(r"\x1b\[[0-9;]*m").replace_all(s, "")
-    } else {
-        Cow::Borrowed(s)
-    }
 }
 
 const OUTCOME: &str = concat!(

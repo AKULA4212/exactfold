@@ -76,20 +76,49 @@ fn header(kept: &[Item], ranked: &Ranking, id: &str, scope: &str, query: bool) -
 }
 
 pub(super) fn fragment(text: &str, pivot: usize, limit: usize) -> String {
-    // Keep an index of UTF-8 boundaries. Never cut into a code point.
-    let mut starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
-    let n = starts.len();
-    starts.push(text.len());
+    let ascii = text.is_ascii();
+    let n = if ascii {
+        text.len()
+    } else {
+        text.chars().count()
+    };
     let pivot = pivot.min(n.saturating_sub(1));
     let (mut low, mut high, mut best) = (0, n.min(limit.saturating_mul(8)), String::new());
+    let origin = |size| pivot.saturating_sub(size / 4).min(n - size);
+    // All candidate windows nest inside the largest one. Even a single
+    // 4 MiB line needs no index for ASCII, or only a local one for UTF-8.
+    let left = origin(high);
+    let mut starts = Vec::new();
+    if !ascii {
+        starts.extend(
+            text.char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(text.len()))
+                .skip(left)
+                .take(high + 1),
+        );
+    }
+    let byte = |char_index: usize| {
+        if ascii {
+            char_index
+        } else {
+            starts[char_index - left]
+        }
+    };
+    let colors = text.as_bytes().contains(&0x1b);
     while low < high {
         let size = (low + high).div_ceil(2);
-        let i = pivot.saturating_sub(size / 4).min(n - size);
+        let i = origin(size);
         let mut part = String::new();
         if i != 0 {
             part.push('…');
         }
-        part.push_str(&text[starts[i]..starts[i + size]]);
+        let (a, b) = (byte(i), byte(i + size));
+        part.push_str(if colors {
+            crate::input::intact(text, a, b)
+        } else {
+            &text[a..b]
+        });
         if i + size < n {
             part.push('…');
         }
@@ -153,8 +182,13 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
                 cap = left.saturating_sub(4);
             }
         }
-        let mut text = format!("{prefix}{plain}\n");
-        let oversized = plain.chars().count() > cap.saturating_mul(8) || count(&text) > cap;
+        let long = plain.chars().count() > cap.saturating_mul(8);
+        let mut text = if long {
+            String::new()
+        } else {
+            format!("{prefix}{plain}\n")
+        };
+        let oversized = long || crate::tokens::exceeds(&text, cap);
         if oversized {
             let pivot = if let Some(other) = row.mate
                 && terms.is_empty()
@@ -305,4 +339,40 @@ pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String>
     }
     ensure!(count(&result) <= limit, "Budget exceeded");
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipped_windows_stay_on_original_boundaries() {
+        for s in [
+            "a text log ",
+            "🤖ёжcafe\u{301}日。",
+            "\x1b[38:5:27m🔔test\x1b[m ",
+        ] {
+            let raw = s.repeat(140);
+            let n = raw.chars().count();
+            for pivot in [0, 1, n / 2, n - 2, n - 1, n, usize::MAX] {
+                for cap in [0, 1, 3, 7, 9, 16, 41, 125, 8192] {
+                    let sample = fragment(&raw, pivot, cap);
+                    assert!(count(&sample) <= cap);
+                    crate::input::validate(&sample).unwrap();
+                    let inner = sample.trim_matches('…');
+                    assert!(raw.contains(inner));
+                    if cap >= 41 {
+                        assert!(!inner.is_empty())
+                    }
+                }
+            }
+        }
+        let colored = "a\x1b[35m文b\x1b[m";
+        for (a, _) in colored.char_indices() {
+            for (b, _) in colored.char_indices().filter(|(i, _)| *i >= a) {
+                let piece = crate::input::intact(colored, a, b);
+                assert!(colored[a..b].contains(piece));
+                crate::input::validate(piece).unwrap();
+            }
+        }
+    }
 }

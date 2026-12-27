@@ -106,10 +106,16 @@ fn alert(s: &str, strong: bool) -> Option<usize> {
 }
 
 pub fn critical(s: &str) -> Option<usize> {
-    alert(s, false)
+    crate::input::diagnostic_offset(s, |t| alert(t, false))
 }
 pub fn severe(s: &str) -> Option<usize> {
-    alert(s, true)
+    crate::input::diagnostic_offset(s, |t| alert(t, true))
+}
+
+/// A routine transform may not refer a recognized failure to a previous
+/// invocation or substitute a template for the decisive text.
+pub(crate) fn protect(s: &str) -> bool {
+    critical(s).is_some() || crate::evidence::extra_failure(s).is_some()
 }
 
 pub fn query_offset(s: &str, terms: &[String]) -> Option<usize> {
@@ -135,6 +141,19 @@ pub fn query_offset(s: &str, terms: &[String]) -> Option<usize> {
 }
 
 pub fn select(s: &str, terms: &[String], context: usize) -> String {
+    matches_up_to(s, terms, context, usize::MAX).expect("unbounded selection")
+}
+
+/// No complete selection can fit if its literal lines already exceed this
+/// byte bound. build.rs checks the longest vocabulary entry (128 bytes).
+/// This only rules out impossible candidates. Count the final view exactly.
+pub(super) fn matches_up_to(
+    s: &str,
+    terms: &[String],
+    context: usize,
+    cap: usize,
+) -> Option<String> {
+    let max_bytes = cap.saturating_mul(128);
     let rows = lines(s);
     let hits: Vec<_> = rows
         .iter()
@@ -147,11 +166,7 @@ pub fn select(s: &str, terms: &[String], context: usize) -> String {
     let mut omit = |a: usize, b: usize, out: &mut String| {
         if a < b {
             writeln!(out, "… {} lines omitted …", b - a).unwrap();
-            outside.extend(
-                (a..b)
-                    .filter(|&i| critical(rows[i]).is_some())
-                    .map(|i| i + 1),
-            );
+            outside.extend((a..b).filter(|&i| protect(rows[i])).map(|i| i + 1));
         }
     };
     for &i in &hits {
@@ -159,6 +174,9 @@ pub fn select(s: &str, terms: &[String], context: usize) -> String {
         let b = (i + 1).saturating_add(context).min(rows.len());
         omit(end, a, &mut body);
         for (j, line) in rows.iter().enumerate().take(b).skip(a.max(end)) {
+            if body.len() + line.len() > max_bytes {
+                return None;
+            }
             write!(body, "{}|{}", j + 1, line).unwrap();
         }
         end = b;
@@ -180,11 +198,11 @@ pub fn select(s: &str, terms: &[String], context: usize) -> String {
             note.push('…');
         }
     }
-    if hits.is_empty() {
+    Some(if hits.is_empty() {
         format!("0 literal matches in {} lines{note}\n", rows.len())
     } else {
         format!("{} matching lines{note}\n{body}", hits.len())
-    }
+    })
 }
 
 /// Return the literal text between numbers plus the unmodified number spellings.
@@ -340,9 +358,14 @@ pub fn prefixes(s: &str) -> Option<String> {
             i += 1;
             continue;
         }
-        let mut j = i + 4;
-        while j < rows.len() && rows[j].starts_with(p) {
+        let mut j = i;
+        while j < rows.len() && rows[j].starts_with(p) && !protect(rows[j]) {
             j += 1;
+        }
+        if j - i < 4 {
+            // Any early stop must be a protected row in the common prefix.
+            i = j + 1;
+            continue;
         }
         for row in &rows[start..i] {
             out.push_str(row);
@@ -391,10 +414,17 @@ pub fn numbered(s: &str) -> Option<String> {
             i += 1;
             continue;
         }
+        if protect(line) {
+            i += 1;
+            continue;
+        }
         let a = num.parse::<usize>().unwrap();
         let sep = sep as char;
         let mut j = i + 1;
-        while j < rows.len() && rows[j].starts_with(&format!("{:width$}{sep}", a + j - i)) {
+        while j < rows.len()
+            && rows[j].starts_with(&format!("{:width$}{sep}", a + j - i))
+            && !protect(rows[j])
+        {
             j += 1;
         }
         if j - i >= 8 {

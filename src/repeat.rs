@@ -1,5 +1,5 @@
 //! Only lines previously displayed verbatim may serve as evidence of a repeat.
-use crate::{Row, lines, rank::summaries, storage::Fingerprint, text::critical};
+use crate::{Row, lines, rank::summaries, storage::Fingerprint, text::protect};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -66,7 +66,7 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
         return None;
     }
     let mut hidden = vec![false; n];
-    let mut protected: Vec<_> = rows.iter().map(|line| critical(line).is_some()).collect();
+    let mut protected: Vec<_> = rows.iter().map(|line| protect(line)).collect();
     let base = n.saturating_sub(32);
     let tail: Vec<_> = rows[base..]
         .iter()

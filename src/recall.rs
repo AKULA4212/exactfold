@@ -162,6 +162,7 @@ struct ResultRow {
     hits: usize,
     anchor: String,
     pivot: usize,
+    window: Option<(usize, usize)>,
     omitted_left: bool,
     omitted_right: bool,
 }
@@ -186,6 +187,9 @@ impl ResultRow {
             } else {
                 ""
             };
+        let chars = self
+            .window
+            .map_or_else(String::new, |(a, b)| format!(" --chars {a}:{b}"));
         let label = if self.hits == 1 {
             String::new()
         } else {
@@ -197,7 +201,10 @@ impl ResultRow {
         } else {
             format!(" {left}{}{right}", quote(&sample))
         };
-        format!("exactfold get {} {line}:{line}{label}{excerpt}\n", self.id)
+        format!(
+            "exactfold get {} {line}:{line}{chars}{label}{excerpt}\n",
+            self.id
+        )
     }
 }
 
@@ -217,7 +224,20 @@ fn first_match(id: &str, raw: &str, terms: &[String]) -> Option<ResultRow> {
         let start = before.char_indices().rev().nth(47).map_or(0, |(i, _)| i);
         let anchor = line[start..].chars().take(240).collect::<String>();
         let pivot = line[start..pos].chars().count();
+        // A single minified line can cost more than an entire conversation.
+        // Offer an exact window around the first hit in original scalars.
+        let window = if (start != 0 || start + anchor.len() < line.len())
+            && !anchor.is_empty()
+            && input::color_boundary(line, start)
+            && input::color_boundary(line, start + anchor.len())
+        {
+            let from = line[..start].chars().count();
+            Some((from + 1, from + anchor.chars().count()))
+        } else {
+            None
+        };
         result = Some(ResultRow {
+            window,
             id: id.into(),
             line: i + 1,
             hits: 1,

@@ -174,6 +174,30 @@ pub fn render<'a>(
     best
 }
 
+/// A complete literal selection or a marked preview. The initial command
+/// includes an ID even on a short match. A get caller already has that ID.
+pub fn matches(
+    s: &str,
+    id: &str,
+    opts: Options,
+    receipt: bool,
+) -> Result<(&'static str, String, usize)> {
+    let cap = opts.view_budget.unwrap_or(usize::MAX);
+    if let Some(body) = text::matches_up_to(s, opts.terms, opts.context, cap) {
+        let out = if receipt {
+            format!("[matches · exactfold get {id}]\n{body}")
+        } else {
+            body
+        };
+        if let Some(n) = crate::tokens::within(&out, cap) {
+            return Ok(("matches", out, n));
+        }
+    }
+    let out = budget::preview(s, id, cap, opts)?;
+    let n = count(&out);
+    Ok(("preview", out, n))
+}
+
 /// Apply the same full-view or preview decision for display and dry runs.
 pub fn bounded<'a>(
     s: &'a str,
@@ -182,6 +206,16 @@ pub fn bounded<'a>(
     salt: &[u8],
     opts: Options,
 ) -> Result<View<'a>> {
+    if !opts.terms.is_empty() && opts.old.is_none() && !opts.missing {
+        let (mode, body, shown) = matches(s, id, opts, true)?;
+        return Ok(View {
+            mode,
+            text: Cow::Owned(body),
+            source: count(s),
+            ceiling: shown,
+            shown,
+        });
+    }
     let mut view = render(s, id, past, salt, &opts);
     let old = opts.old;
     let watch = old.is_some() || opts.missing;

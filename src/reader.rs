@@ -1,5 +1,5 @@
 //! One stateless, bounded MCP tool. Reads never create CLI snapshots.
-use super::{project::Project, valid_id};
+use super::{project::Project, ranges::exact, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 use exactfold::{
     budget::{self, Options},
@@ -34,40 +34,6 @@ pub(super) fn tool() -> Value {
         },
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
     })
-}
-
-fn exact<'a>(s: &'a str, range: &str, by_line: bool) -> Result<&'a str> {
-    const BAD: &str = "Use first:last, inclusive from 1, within the file.";
-    let (a, b) = range.split_once(':').context(BAD)?;
-    let parse = |word: &str| -> Result<usize> {
-        ensure!(
-            !word.starts_with('0') && word.bytes().all(|c| c.is_ascii_digit()),
-            BAD
-        );
-        word.parse().context(BAD)
-    };
-    let (first, last) = (parse(a)?, parse(b)?);
-    ensure!(first <= last && last <= s.len(), BAD);
-    // Find both endpoints in one pass. Include original LF/CRLF and
-    // preserve a missing final newline. No truncation at EOF or at budget.
-    let mut start = 0;
-    for (i, (a, c)) in s
-        .char_indices()
-        .filter(|&(_, c)| !by_line || c == '\n')
-        .enumerate()
-    {
-        let end = a + c.len_utf8();
-        if i + 1 == last {
-            return Ok(&s[start..end]);
-        }
-        if i + 2 == first {
-            start = end;
-        }
-    }
-    if by_line && !s.ends_with('\n') && last == s.split_inclusive('\n').count() {
-        return Ok(&s[start..]);
-    }
-    bail!(BAD)
 }
 
 // Replace only the generated CLI header, even for files containing a fake
@@ -183,50 +149,6 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn exact_endpoints_match_all_subranges() {
-        for s in [
-            "",
-            "\n",
-            "a",
-            "\r\n",
-            "a\n\nб\r\n🥁",
-            "\u{301} x \n",
-            "a首e\u{301}\r\n\n!\r",
-        ] {
-            for by_line in [true, false] {
-                let pieces: Vec<String> = if by_line {
-                    s.split_inclusive('\n').map(str::to_string).collect()
-                } else {
-                    s.chars().map(|c| c.to_string()).collect()
-                };
-                for i in 0..=pieces.len() + 1 {
-                    for j in 0..=pieces.len() + 1 {
-                        let found = exact(s, &format!("{i}:{j}"), by_line);
-                        if 1 <= i && i <= j && j <= pieces.len() {
-                            assert_eq!(found.unwrap(), pieces[i - 1..j].concat());
-                        } else {
-                            assert!(found.is_err());
-                        }
-                    }
-                }
-            }
-        }
-        for r in [
-            "",
-            ":",
-            "1:",
-            "1:2:3",
-            "01:1",
-            "1:02",
-            "0:0",
-            "-1:2",
-            "1:18446744073709551616",
-        ] {
-            assert!(exact("sample", r, false).is_err());
-        }
-    }
-
     #[test]
     fn only_a_generated_header_can_be_rewritten() {
         let body = "[same · exactfold get 0011223344556677]\n";

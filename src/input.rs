@@ -164,19 +164,70 @@ const LONG: &str = "Too many lines or a very long word. Narrow the source first.
 const CONTROL: &str =
     "Unsupported terminal control. Disable terminal formatting or filter at source.";
 
+// Valid input accepts ESC only inside SGR sequences. A precise range
+// may include one in full but may never emit an incomplete escape sequence.
+fn split_color(s: &str, pos: usize) -> Option<usize> {
+    let prefix = &s[..pos];
+    prefix.rfind('\x1b').filter(|&i| !prefix[i..].contains('m'))
+}
+
+pub fn color_boundary(s: &str, pos: usize) -> bool {
+    s.is_char_boundary(pos) && split_color(s, pos).is_none()
+}
+
+// Clipping a preview should leave terminal commands intact. Shrink rather
+// than extending the fragment into the missing text or past its token cap.
+pub(crate) fn intact(s: &str, start: usize, end: usize) -> &str {
+    let start = if split_color(s, start).is_some() {
+        let Some(until) = s[start..end].find('m') else {
+            return "";
+        };
+        start + until + 1
+    } else {
+        start
+    };
+    let end = split_color(s, end).unwrap_or(end);
+    &s[start..end]
+}
+
 fn invisible(c: char) -> bool {
     matches!(c,'\u{ad}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+}
+
+static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;:]*m").unwrap());
+
+pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
+    if text.as_bytes().contains(&0x1b) {
+        SGR.replace_all(text, "")
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Search through style changes without moving the reported byte position
+/// into a different character of the unmodified source.
+pub(crate) fn diagnostic_offset(
+    text: &str,
+    find: impl FnOnce(&str) -> Option<usize>,
+) -> Option<usize> {
+    if !text.as_bytes().contains(&0x1b) {
+        return find(text);
+    }
+    let plain = strip_ansi(text);
+    let mut at = find(&plain)?;
+    for m in SGR.find_iter(text) {
+        if m.start() > at {
+            break;
+        }
+        at += m.len();
+    }
+    Some(at)
 }
 
 fn check_spelling(text: &str, literal: bool) -> Result<()> {
     // Match without SGR color sequences so an ANSI transition inside a key
     // can't split a credential marker. The returned bytes stay untouched.
-    static SGR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;:]*m").unwrap());
-    let plain = if text.as_bytes().contains(&0x1b) {
-        SGR.replace_all(text, "")
-    } else {
-        Cow::Borrowed(text)
-    };
+    let plain = strip_ansi(text);
     if literal {
         ensure!(!plain.as_bytes().contains(&0x1b), CONTROL);
     }

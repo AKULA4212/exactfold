@@ -34,6 +34,10 @@ pub fn without_empty_counts(s: &str) -> Cow<'_, str> {
 }
 
 pub fn extra_failure(s: &str) -> Option<usize> {
+    crate::input::diagnostic_offset(s, extra_plain)
+}
+
+fn extra_plain(s: &str) -> Option<usize> {
     // Check phrases, not isolated words like "file" or "missing".
     static RX: LazyLock<AhoCorasick> = LazyLock::new(|| {
         AhoCorasick::builder()
@@ -131,7 +135,7 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
     let mut summaries = Vec::new();
     let lines = rows
         .iter()
-        .map(|r| crate::rank::strip_ansi(&r.text))
+        .map(|r| crate::input::strip_ansi(&r.text))
         .collect::<Vec<_>>();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
