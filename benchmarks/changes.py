@@ -93,6 +93,45 @@ def apply_inline(old: str, display: str):
     return "".join(lines), len(replacements)
 
 
+def apply_unified(old: str, display: str):
+    """Apply LF-delimited hunks with checked coordinates and exact old bytes."""
+    lines = old.split("\n")
+    lines = [x + "\n" for x in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
+    wire = display.split("\n")
+    assert wire[1:3] == [f"--- {source_id(old)}", "+++ current"]
+    cursor = 0
+    i = 3
+    result = []
+    while i < len(wire) and wire[i].startswith("@@ "):
+        match = re.fullmatch(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", wire[i])
+        assert match
+        start, n, after, m = (int(x or "1") for x in match.groups())
+        a = start - int(n > 0)
+        b = after - int(m > 0)
+        assert cursor <= a <= len(lines)
+        result.extend(lines[cursor:a])
+        assert len(result) == b
+        i += 1
+        cursor = a
+        while cursor < a + n or len(result) < b + m:
+            row = wire[i]
+            i += 1
+            assert row and row[0] in " +-"
+            piece = row[1:] + "\n"
+            if i < len(wire) and wire[i] == r"\ No newline at end of file":
+                piece = piece[:-1]
+                i += 1
+            if row[0] != "+":
+                assert cursor < a + n and lines[cursor] == piece
+                cursor += 1
+            if row[0] != "-":
+                assert len(result) < b + m
+                result.append(piece)
+        assert cursor == a + n and len(result) == b + m
+    assert i > 3 and all(not row for row in wire[i:])
+    return "".join(result + lines[cursor:])
+
+
 def run(binary: Path, pairs):
     with tempfile.TemporaryDirectory() as td:
 
@@ -142,6 +181,7 @@ def run(binary: Path, pairs):
                 ] += 1
                 record["replacements"] += changes
             elif answer.startswith("[diff ·"):
+                assert apply_unified(before, answer) == after
                 record["unified"] += 1
             else:
                 record["without_diff"] += 1

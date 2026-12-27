@@ -140,3 +140,26 @@ Each case compares two adjacent revisions of the same manifest from 100 first-pa
 Six compact ripgrep pairs and three spaced Axios pairs used multiple edits. Other pairs still use a single replacement, a unified diff or a view of the current text. The latter is labeled when a complete comparison is unavailable. These are development samples. The inputs were known while testing the new renderer.
 
 One Axios export pair became identical. The older guard refused the other 18 **compact** Axios pairs. A URL and an `@` in different JSON fields looked like a single connection string. For valid, unique-key JSON the new guard rechecks its rules with whitespace at [structural separators](https://www.rfc-editor.org/rfc/rfc8259.html#section-2). All 18 passed only on the new version, so they contribute no comparative savings. Both guards refused all 46 original Express pairs and all 44 parseable exports in each format, including dependency keys named `cookie`. Two Express pairs could not be parsed as JSON. Keep sensitive input away from the tool even if the guard accepts it.
+
+## Refresh four files together
+
+Use the three history checkouts above. The script selects a fixed set of four files per project and walks the most recent 80 first-parent transitions at each pinned revision, oldest first. It materializes only those files in a temporary directory. The lists are in [packs.py](packs.py). They were chosen during development from files accepted by both guards, including files with several edits.
+
+```sh
+for project in express ripgrep requests
+do
+  .venv/bin/python benchmarks/packs.py "$old" "$new" "$project" "$project"
+done
+```
+
+The cap is 800 tokens of output across four files. The 0.3.0 baseline uses four `-k` calls with 200 tokens each. The 0.4.0 alternatives use `pack -b 800` or `pack --delta -b 800`. Each workflow has a separate store. The script checks IDs on every read, retrieves original bytes on initial and changed reads and independently applies every reported complete change. It also checks the ordering of IDs in unchanged receipts.
+
+| 240 refreshes | Returned text plus commands | Checks with at least one edit only | Reconstructed file changes |
+|---|---:|---:|---:|
+| Four separate `-k` calls | 35,319 | 7,165 | 24/32 |
+| `pack` fresh views | 193,773 | 21,023 | No comparison requested |
+| `pack --delta` | 26,084 | 8,569 | 32/32 |
+
+The first setup calls, excluded from the table, cost 2,539, 2,433 and 2,398 tokens respectively across the projects. The cost model counts command text and the full CLI replies independently. It excludes verification calls, model responses and tool framing. On just the 26 steps with edits, independent watches were cheaper but omitted some edits. **214 steps were unchanged** in the selected files. This workload favors fast unchanged receipts.
+
+For files already in Git, a narrower operation was cheaper. The same 240 `git diff --no-color -U2 HEAD^ HEAD -- FILES` checks cost 14,021 tokens including commands and supplied full edits without a text cap. The script compares the actual adjacent revisions and charges the equivalent command above. Git has the old versions already. Use `pack --delta` for uncommitted iterations, generated reports and other files without a convenient reference.
