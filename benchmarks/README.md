@@ -10,12 +10,14 @@ Use two absolute paths to compiled Linux binaries. Run these commands from the c
 python3 -m venv .venv
 .venv/bin/python -m pip install tiktoken==0.14.0
 old=/path/to/exactfold-0.3.0
-new=/path/to/exactfold-0.4.0
+new=/path/to/exactfold-0.4.1
 .venv/bin/python benchmarks/failures.py "$old" "$new" --budgets 80,120,240,400
 .venv/bin/python benchmarks/patches.py "$old" "$new"
 ```
 
 `failures.py` runs its own deliberately failing fixtures in a temporary directory. Install `rustc`, `cc` and `node` for all six command cases. It prints the actual number run. `--json` includes the missing fact names. `patches.py` needs Git and only reads the chosen history or creates temporary repositories. It does not execute programs from the measured checkout. Use a trusted local repository and avoid sensitive material.
+
+Most historical tables below compare 0.3.0 with 0.4.0. Use the tagged binaries in a matching checkout to repeat a specific release comparison. See [0.4.1 results](../BENCHMARKS.md) for updated measurements.
 
 ## Failures among passing tests
 
@@ -66,6 +68,22 @@ A target is a **file in a patch** with a name the script can parse and a changed
 The historical sample helped tune the preview. The separate generated set has 12 patches with 80 known changes. There a hit needs the filename and **both** target strings, even for long lines and mechanical renames. At 400 tokens results were 4/80 and 63/80 respectively. The two definitions of a hit are different.
 
 All counts are `o200k_base` text estimates. Real sessions can include commands, additional reads, tool framing, cached input and replies. These measurements do not predict a bill, a subscription limit or whether an agent solves the task.
+
+## Verify every changed line and price follow-up reads
+
+After cloning the three repositories above, use the commands below. The Axios tag provides a separate sample. Each invocation walks up to 100 first-parent changes per repository.
+
+```sh
+.venv/bin/python benchmarks/git_edits.py "$new" requests ripgrep express
+.venv/bin/python benchmarks/readback.py "$old" "$new" requests ripgrep express
+git clone -q --no-checkout --depth=150 --branch v1.7.9 https://github.com/axios/axios.git axios
+.venv/bin/python benchmarks/git_edits.py "$new" axios
+.venv/bin/python benchmarks/readback.py "$old" "$new" axios
+```
+
+`git_edits.py` checks every signed row and old/new coordinate against the source hunks, plus file counts, patch ranges, metadata and missing-newline markers. It checks `get ID` against the exact bytes and `get ID --changes` against the first view. A file without a qualifying target is still checked in a retained patch. Totals include the pipe suffix. The Git baselines use the emitted text only. Look for exclusions and unsupported patches before comparing results.
+
+`readback.py` reports both releases in argument order. `first` charges the output and pipe. `read_on_miss` also charges one complete retrieval on any patch missing a target. That scenario requires the answer key. `read_after_preview` instead charges one complete retrieval for every patch with a partial preview. The counts include the retrieval command. A hit checks just one distinctive change per eligible file. Seeing all targets does not imply a complete review.
 
 ## Count the same text independently
 
@@ -301,11 +319,24 @@ Supply **one JSON string per line**, with any line endings inside the text escap
 ### See the cost of a full read
 
 ```sh
-"$new" cost --demo --html > example.html
-"$new" cost --replay --html approved-results.jsonl > results.html
+"$new" cost --demo --sweep --html > example.html
+"$new" cost --replay --sweep --html approved-results.jsonl > results.html
+"$new" cost --sweep -b 600 --json server.log
 ```
 
+`--sweep` compares 80, 120, 240, 400, 800, 1,600 and 3,200 tokens in one pass. A custom `-b N` adds that limit and selects it on opening. In JSON, `views` describes the selected limit and `sweep` contains all limits. For a single search, symbol, JSON pointer, patch selection or custom context size, omit `--sweep`. The demo uses eleven generated log sizes with `--sweep` and one otherwise.
+
 Open the generated file locally. Choose English or Russian and move the readback slider from 0% to 100%. The bars include modeled command costs and full readback. The break-even rate assumes the same chance of a full read for every changed view. The report embeds the same aggregate data as `--json`. It includes no links to the source file, no remote scripts, and no line contents. Treat counts as private if they describe sensitive work. Redirect HTML to a file to keep it out of an agent transcript.
+
+## Upgrade and rollback checks
+
+Unpack a trusted, verified release for your architecture. Give the script a previous executable and the directory that contains the new installer.
+
+```sh
+python3 tests/upgrade.py "$old" /path/to/exactfold-0.4.1-linux-x86_64
+```
+
+This creates temporary home and runtime directories, saves a multiline UTF-8 snapshot with CRLF and no trailing newline, upgrades, checks that both versions can read each other's snapshots after rollback and verifies session separation. The test does not change the active launcher.
 
 ## Process timings and architecture checks
 
@@ -319,3 +350,16 @@ python3 benchmarks/architectures.py "$new" /path/to/arm64/exactfold
 `timing.py` launches a new process for each trial, redirects its standard streams to `/dev/null`, checks the exit code and reports elapsed time and CPU use. It randomizes order within a pair and omits the first five calls for each case. The filesystem cache may be warm. The `unchanged` case uses an existing label and `full_get` reads that same generated log. Each binary has a private runtime directory. The measurements exclude the cost of running an LLM.
 
 `architectures.py` checks stdout, stderr and exit status, including multibyte counts, selections, rejected inputs, an offline report and repeated commands. The wrapper runs under emulation on ARM64. The host supplies the child commands. Hardware performance needs a native machine.
+
+To repeat the three-version timing run in this release, set `mid` to the 0.4.0 executable and use the same measuring function with all three binaries.
+
+```sh
+mid=/path/to/exactfold-0.4.0
+PYTHONPATH=benchmarks python3 - "$old" "$mid" "$new" <<'PYTIMING'
+import json, sys, tempfile
+from pathlib import Path
+from timing import measure
+with tempfile.TemporaryDirectory() as work:
+    print(json.dumps(measure(sys.argv[1:], 180, Path(work)), sort_keys=True))
+PYTIMING
+```

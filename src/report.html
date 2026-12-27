@@ -367,6 +367,104 @@
       footer {
         padding: 19px 2px 36px;
       }
+      #sweep {
+        margin-top: 16px;
+      }
+      #sweepIntro {
+        color: var(--dim);
+        font-size: 13px;
+        margin: 6px 0 16px;
+      }
+      #caps {
+        display: grid;
+        grid-template-columns: repeat(var(--cases), minmax(0, 1fr));
+        gap: 8px;
+        font-variant-numeric: tabular-nums;
+      }
+      #caps button {
+        display: grid;
+        align-content: start;
+        gap: 5px;
+        padding: 11px 5px;
+        color: var(--ink);
+        background: #f7f9f8;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      #caps button:hover {
+        background: #ebf4f1;
+        border-color: #9ab8af;
+      }
+      #caps button strong {
+        color: var(--green);
+        font-size: 19px;
+        letter-spacing: -0.5px;
+      }
+      #caps button .loss {
+        color: var(--bad);
+      }
+      #caps button small {
+        color: var(--dim);
+        font-weight: 500;
+        font-size: 12px;
+      }
+      #caps button[aria-pressed='true'] {
+        border-color: var(--green);
+        color: white;
+        background: var(--ink);
+        box-shadow: inset 0 0 0 1px var(--ink);
+      }
+      #caps [aria-pressed='true'] strong {
+        color: #91ecd4;
+      }
+      #caps [aria-pressed='true'] strong.loss {
+        color: #ffc595;
+      }
+      #caps button[aria-pressed='true'] small {
+        color: #e7f6f1;
+      }
+      #caps .fraction {
+        display: block;
+        height: 4px;
+        margin: 1px 5px;
+        border-radius: 3px;
+        background: #dde6e1;
+        overflow: hidden;
+      }
+      #caps .fraction b {
+        display: block;
+        height: 100%;
+        background: #c98326;
+      }
+      #caps [aria-pressed='true'] .fraction {
+        background: #3d5b5f;
+      }
+      #caps [aria-pressed='true'] .fraction b {
+        background: #ffbf64;
+      }
+      #selection {
+        margin-top: 12px;
+      }
+      @media screen and (max-width: 900px) {
+        #caps {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+      }
+      @media screen and (max-width: 520px) {
+        #caps {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        #caps button strong {
+          font-size: 17px;
+        }
+      }
+      @media screen and (max-width: 365px) {
+        #caps {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
       [hidden] {
         display: none !important;
       }
@@ -654,6 +752,17 @@
             <p id="hint"></p>
           </div>
         </section>
+        <section class="panel" id="sweep" hidden>
+          <h2 id="sweepLabel"></h2>
+          <p id="sweepIntro"></p>
+          <div
+            role="group"
+            id="caps"
+            aria-labelledby="sweepLabel"
+            aria-describedby="sweepIntro"
+          ></div>
+          <p id="selection" class="note" role="status"></p>
+        </section>
         <section class="panel chart">
           <div class="row">
             <h2 id="chartLabel"></h2>
@@ -733,7 +842,8 @@
       const say = (en, rus) => (ru ? rus : en);
       const multi = Object.hasOwn(data, 'inputs');
       const inputs = multi ? data.inputs : 1;
-      const fmt = (n, d = 0) => n.toLocaleString(ru ? 'ru-RU' : 'en-US', { maximumFractionDigits: d });
+      const fmt = (n, d = 0) =>
+        n.toLocaleString(ru ? 'ru-RU' : 'en-US', { maximumFractionDigits: d });
       const percent = (n) => fmt(n, 1) + '%';
       const labels = {
         ordinary: ['Ordinary', 'Обычный'],
@@ -749,7 +859,7 @@
           return (
             say('Calls ', 'Вызовы ') +
             fmt(row.calls) +
-            say(' · previews ', ' · обзоры ') +
+            say(' · partial ', ' · неполных ') +
             fmt(row.partial)
           );
         }
@@ -757,6 +867,7 @@
         if (row.mode === 'preview') return say('Partial preview', 'Часть текста');
         if (row.mode === 'matches') return say('Literal matches', 'Совпадения');
         const modes = {
+          'git changes': ['Signed edits', 'Изменённые строки'],
           numeric: ['Numeric template', 'Числовой шаблон'],
           runs: ['Repeated lines', 'Повторы строк'],
           prefix: ['Shared prefixes', 'Общие начала строк'],
@@ -767,6 +878,74 @@
           repeat: ['Duplicate blocks', 'Повторы фрагментов'],
         };
         return modes[row.mode] ? say(...modes[row.mode]) : row.mode;
+      }
+      const sweep = data.sweep || [];
+      let selected = data;
+      // Build once so mouse, keyboard and screen-reader focus survive a change.
+      const limits = sweep.map((item) => {
+        const button = make('button');
+        button.type = 'button';
+        const label = make('span');
+        const saving = make('strong');
+        const part = make('small');
+        const track = make('span', undefined, 'fraction');
+        const fill = make('b');
+        track.append(fill);
+        button.append(label, saving, track, part);
+        button.addEventListener('click', () => {
+          selected = item;
+          render();
+        });
+        el('caps').append(button);
+        return { item, button, label, saving, fill, part };
+      });
+      function updateLimits(fraction) {
+        if (!limits.length || !inputs || !data.source) return;
+        el('sweep').hidden = false;
+        el('caps').style.setProperty('--cases', String(limits.length));
+        put('sweepLabel', say('Choose a limit', 'Выберите лимит'));
+        put(
+          'sweepIntro',
+          say(
+            'Each button shows the cap, estimated savings and the number of partial previews. The amber line marks the share of partial previews.',
+            'На каждой кнопке указаны лимит, оценка экономии и число неполных обзоров. Оранжевая полоска показывает их долю.',
+          ),
+        );
+        for (const { item, button, label, saving, fill, part } of limits) {
+          const result = item.views.find((row) => row.view === 'capped');
+          const net = result.net - result.full_restore_tokens * fraction;
+          const current = item.budget === selected.budget;
+          const delta = percent((100 * net) / data.source);
+          const partial = fmt(result.partial) + ' / ' + fmt(inputs);
+          label.textContent = '-b ' + String(item.budget);
+          saving.textContent = delta;
+          saving.className = net < 0 ? 'loss' : '';
+          fill.style.width = (100 * result.partial) / inputs + '%';
+          part.textContent = partial;
+          button.setAttribute('aria-pressed', String(current));
+          button.setAttribute(
+            'aria-label',
+            say('Limit ', 'Лимит ') +
+              fmt(item.budget) +
+              say(', estimated savings ', ', оценка экономии ') +
+              delta +
+              say(', partial previews ', ', неполных обзоров ') +
+              partial,
+          );
+          if (current)
+            put(
+              'selection',
+              say('Partial previews ', 'Неполных обзоров ') +
+                partial +
+                ' (' +
+                percent((100 * result.partial) / inputs) +
+                '). ' +
+                say(
+                  'Open the original to verify missing details.',
+                  'Если не хватает деталей, откройте оригинал.',
+                ),
+            );
+        }
       }
       function render() {
         const source = data.source;
@@ -782,7 +961,9 @@
         el('print').querySelector('span').textContent = print;
         put('heading', heading);
         const where = multi
-          ? say('Outputs measured ', 'Проверено результатов ') +
+          ? (data.demo
+              ? say('Generated results ', 'Сгенерировано результатов ')
+              : say('Outputs measured ', 'Проверено результатов ')) +
             fmt(inputs) +
             say(' of ', ' из ') +
             fmt(data.rows)
@@ -794,7 +975,7 @@
           where +
             '   ·   ' +
             say('Token limit per output ', 'Лимит на один результат ') +
-            fmt(data.budget) +
+            fmt(selected.budget) +
             '   ·   ' +
             say('Independent reads', 'Без истории повторов'),
         );
@@ -851,8 +1032,9 @@
         put('modeLabel', say('Mode', 'Режим'));
         put('totalLabel', say('Total', 'Всего'));
         put('netLabel', say('Saved', 'Экономия'));
+        updateLimits(fraction);
         const raw = { view: 'original', shown: source, pipe_tokens: 0, full_restore_tokens: 0 };
-        const rows = [raw, ...data.views].map((row) => {
+        const rows = [raw, ...selected.views].map((row) => {
           const reads = row.full_restore_tokens * fraction;
           const total = row.shown + row.pipe_tokens + reads;
           return { ...row, reads, total, net: source - total };

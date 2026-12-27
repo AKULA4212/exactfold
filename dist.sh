@@ -49,5 +49,5 @@ case "$(uname -m)" in
     *) echo 'Generate the offline demo on Linux x86-64 or aarch64.' >&2; exit 1 ;;
 esac
 [[ "$("$native" --version)" == "$version" ]]
-"$native" cost --demo --html >"$out/exactfold-$version-demo.html"
+"$native" cost --demo --sweep --html >"$out/exactfold-$version-demo.html"
 (cd -- "$out" && sha256sum exactfold-*.tar.gz "exactfold-$version-demo.html" >SHA256SUMS && sha256sum --strict --check SHA256SUMS)

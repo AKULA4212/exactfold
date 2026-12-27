@@ -32,6 +32,7 @@ class Runner:
         self.db = Path(directory) / "exactfold-v1" / "views.sqlite"
         self.last = None
         self.times = []
+        self.env.pop("EXACTFOLD_SESSION", None)
         self.version = self.invoke(["--version"])[0].decode().strip()
 
     def invoke(self, args, data=b""):

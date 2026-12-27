@@ -27,6 +27,7 @@ class Tool:
             "XDG_RUNTIME_DIR": runtime,
             "CODEX_THREAD_ID": "paired-cli-benchmark",
         }
+        self.env.pop("EXACTFOLD_SESSION", None)
         self.version = self.call(["--version"])[0].decode().strip()
 
     def call(self, args, data=b""):

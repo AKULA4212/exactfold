@@ -473,6 +473,36 @@ fn expand(choices: &mut [Choice<'_>], mut left: usize) {
     }
 }
 
+/// All signed rows in patch order. A block names the first line on each
+/// participating side. Only signed rows advance that side. Keeping numbers
+/// out of the actual edits makes long runs cheap and directly comparable
+/// to the original. The output is intended for review only.
+pub(super) fn changes(s: &str, id: &str) -> Option<String> {
+    let files = parse(s)?;
+    let mut out = format!("[git changes · no context · exactfold get {id}]\n");
+    for file in files {
+        out.push_str(&file.title());
+        for (i, &start) in file.blocks.iter().enumerate() {
+            let end = file.blocks.get(i + 1).copied().unwrap_or(file.edits.len());
+            let edits = &file.edits[start..end];
+            out.push_str("@@");
+            for sign in ['-', '+'] {
+                if let Some(first) = edits.iter().find(|row| row.op == sign) {
+                    write!(out, " {sign}{}", first.number).unwrap();
+                }
+            }
+            out.push('\n');
+            for edit in edits {
+                writeln!(out, "{}{}", edit.op, edit.value).unwrap();
+                if edit.no_newline {
+                    out.push_str("\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Names are literal keys from a parsed patch, never paths to read.
 /// Select whole sections in source order. A miss or ambiguous match fails
 /// before returning anything, even when some of the requested paths exist.

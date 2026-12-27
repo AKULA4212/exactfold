@@ -41,58 +41,44 @@ fn credential(s: &str) -> bool {
     }
 }
 
-fn candidate(s: &str) -> bool {
-    const FIELDS: &[&str] = &[
-        "authorization",
-        "password",
-        "apikey",
-        "api_key",
-        "api-key",
-        "accesskey",
-        "access_key",
-        "access-key",
-        "secret",
-        "_token",
-        "-token",
-        "accesstoken",
-        "refreshtoken",
-        "githubtoken",
-        "gitlabtoken",
-        "npmtoken",
-        "hftoken",
-        "slacktoken",
-        "discordtoken",
-        "bottoken",
-        "authtoken",
-        "sessiontoken",
-        "bearertoken",
-        "cookie",
-    ];
-    const FLAGS: &[&str] = &[
-        "--password",
-        "--api-key",
-        "--access-token",
-        "--client-secret",
-        "--auth-token",
-        "--token",
-    ];
-    const PROVIDER: &[&str] = &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
-    const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t"];
-    // Build the cheap NFA for short inputs. The default matcher takes
-    // longer to build but is substantially faster on large reports. Both
-    // use exactly the same rules, offsets and overlapping-match policy.
-    use aho_corasick::{AhoCorasick, AhoCorasickKind};
-    fn build(kind: Option<AhoCorasickKind>) -> AhoCorasick {
-        AhoCorasick::builder()
-            .kind(kind)
-            .ascii_case_insensitive(true)
-            .build(FIELDS.iter().chain(FLAGS).chain(PROVIDER).chain(FIXED))
-            .unwrap()
+// The low nine bits are the next state. Higher bits are the union of rule
+// groups ending at this byte. All markers end with ASCII, hence the
+// byte immediately after a hit is always a valid UTF-8 string boundary.
+include!(concat!(env!("OUT_DIR"), "/markers.rs"));
+
+fn has_marker(s: &str) -> bool {
+    let mut state = 0u16;
+    for (pos, b) in s.bytes().enumerate() {
+        state = NEXT[(state & 511) as usize][CLASS[b as usize] as usize];
+        if state > 511 && plausible(state >> 9, &s[pos + 1..]) {
+            return true;
+        }
     }
-    static SHORT: LazyLock<AhoCorasick> =
-        LazyLock::new(|| build(Some(AhoCorasickKind::NoncontiguousNFA)));
-    static LONG: LazyLock<AhoCorasick> = LazyLock::new(|| build(None));
-    let matcher = if s.len() <= 8192 { &SHORT } else { &LONG };
+    false
+}
+
+fn plausible(groups: u16, rest: &str) -> bool {
+    const FIELD: u16 = 1;
+    const FLAG: u16 = 2;
+    const PROVIDER: u16 = 4;
+    const FIXED: u16 = 8;
+    if groups & FIXED != 0 || groups & FLAG != 0 && rest.starts_with(['=', ' ', '\t']) {
+        return true;
+    }
+    if groups & FIELD != 0 {
+        let value = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+        if value.trim_start().starts_with([':', '=']) {
+            return true;
+        }
+    }
+    groups & PROVIDER != 0
+        && rest.len() >= 20
+        && rest.as_bytes()[..20]
+            .iter()
+            .all(|&b| !b.is_ascii() || b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn candidate(s: &str) -> bool {
     // A user:password URL must contain '@' before the first path separator.
     let url = s.as_bytes().contains(&b'@')
         && s.match_indices("://").any(|(i, _)| {
@@ -102,27 +88,7 @@ fn candidate(s: &str) -> bool {
                 .unwrap_or("");
             authority.contains('@') && authority.contains(':')
         });
-    let candidate = url
-        || matcher.find_overlapping_iter(s).any(|hit| {
-            let rule = hit.pattern().as_usize();
-            let rest = &s[hit.end()..];
-            if rule < FIELDS.len() {
-                let value = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
-                return value.trim_start().starts_with([':', '=']);
-            }
-            if rule < FIELDS.len() + FLAGS.len() {
-                return rest.starts_with(['=', ' ', '\t']);
-            }
-            if rule < FIELDS.len() + FLAGS.len() + PROVIDER.len() {
-                // All provider-specific rules require at least 20 characters.
-                return rest.len() >= 20
-                    && rest.as_bytes()[..20].iter().all(|&b| {
-                        !b.is_ascii() || b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-                    });
-            }
-            true
-        });
-    candidate && marked(s)
+    (url || has_marker(s)) && marked(s)
 }
 
 fn marked(s: &str) -> bool {
@@ -271,8 +237,40 @@ fn escaped(s: &str) -> Cow<'_, str> {
     })
 }
 
-pub fn validate(s: &str) -> Result<()> {
-    ensure!(s.len() <= MAX, "Over 4 MiB. Narrow the source first.");
+// On common ASCII reports there is a newline in each 4096-byte block.
+// Even a line crossing a block boundary is then shorter than 8192 bytes.
+// A newline resets both the word and repetition counters. Fall back to the
+// scalar pass for Unicode, very long lines and every possible rejection.
+fn simple_lines(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if !s.is_ascii()
+        || bytes.len() > 8192
+            && !bytes
+                .as_chunks::<4096>()
+                .0
+                .iter()
+                .all(|part| part.contains(&b'\n'))
+    {
+        return false;
+    }
+    if bytes.len() > 100_000
+        && bytes.iter().filter(|&&b| b == b'\n').count() + usize::from(!s.ends_with('\n')) > 100_000
+    {
+        return false;
+    }
+    // A bitwise reduction lets the compiler check several bytes at once.
+    // SGR and the contents of every line are still checked separately.
+    let bad = bytes.iter().fold(0u8, |bad, &b| {
+        let ok = (b.wrapping_sub(32) < 95) | (b.wrapping_sub(9) < 5) | (b == 27);
+        bad | u8::from(!ok)
+    });
+    bad == 0
+}
+
+fn check_characters(s: &str) -> Result<()> {
+    if simple_lines(s) {
+        return Ok(());
+    }
     ensure!(
         !s.as_bytes().contains(&0),
         "Expected UTF-8 text, got binary data"
@@ -314,6 +312,12 @@ pub fn validate(s: &str) -> Result<()> {
             "Pathological repeated characters. Narrow the source first."
         );
     }
+    Ok(())
+}
+
+pub fn validate(s: &str) -> Result<()> {
+    ensure!(s.len() <= MAX, "Over 4 MiB. Narrow the source first.");
+    check_characters(s)?;
     match check_raw_and_escapes(s) {
         // A compact JSON URL and @ in a *different field* can look
         // like one authority to the plain-text regex. Recheck all rules
@@ -384,7 +388,67 @@ mod tests {
     use super::{credential, marked};
 
     #[test]
-    fn both_prefilters_screen_the_same_assignments() {
+    fn ascii_fast_path_never_bypasses_a_limit_or_control() {
+        use super::{check_characters, simple_lines, validate};
+        for byte in 0..=127u8 {
+            let one = char::from(byte).to_string();
+            let accepted = matches!(byte, 9..=13 | 27 | 32..=126);
+            assert_eq!(simple_lines(&one), accepted, "byte {byte}");
+            assert_eq!(check_characters(&one).is_ok(), accepted, "byte {byte}");
+        }
+        // Exactly 8192 identical characters are permitted. A long word
+        // made of alternating letters has a separate, inclusive rejection.
+        for len in [4095, 4096, 4097, 8191, 8192, 8193, 12288] {
+            let text = "a".repeat(len);
+            assert_eq!(validate(&text).is_ok(), len <= 8192);
+            let across = format!("\n{text}\n");
+            assert_eq!(validate(&across).is_ok(), len <= 8192);
+        }
+        let max_word = "Ab".repeat(16384);
+        assert!(validate(&max_word).is_err());
+        assert!(validate(&max_word[..32767]).is_ok());
+        let max_lines = "x\n".repeat(100_000);
+        assert!(simple_lines(&max_lines));
+        assert!(validate(&max_lines).is_ok());
+        for extra in ["\n", "x", "é", "x\n"] {
+            let text = format!("{max_lines}{extra}");
+            assert!(!simple_lines(&text));
+            assert!(validate(&text).is_err());
+        }
+        for start in [0, 4095, 4096, 8191, 8192, 12000] {
+            let mut log = "ok\n".repeat(5000);
+            log.insert_str(start, " password: fixture ");
+            assert!(simple_lines(&log));
+            assert!(validate(&log).is_err());
+        }
+        assert!(validate("ok\x1b[2J").is_err());
+    }
+
+    #[test]
+    fn overlapping_markers_preserve_both_rules() {
+        use super::has_marker;
+        for text in [
+            "--password example",   // the longer flag takes a space
+            "--password\":example", // the suffix accepts a quote and colon
+            "--auth-token=example",
+            "api-key is a field, --api-key example",
+            "--tokenize --ToKeN\tvalue",
+            "π — --client-secret example",
+        ] {
+            assert!(has_marker(text));
+        }
+        for text in [
+            "password policy",
+            "--tokenize",
+            "client-secret text",
+            "api_key",
+        ] {
+            assert!(!has_marker(text));
+        }
+    }
+
+    #[test]
+    fn marker_check_is_independent_of_report_length() {
         for size in [8191, 8192, 8193, 65536] {
             for (snippet, flagged) in [
                 ("authoriZation \t: example", true),

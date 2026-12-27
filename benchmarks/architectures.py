@@ -46,7 +46,12 @@ def exercise(home: Path, commands):
         calls += 1
         return trials[0][0]
 
-    assert verify("--version").strip() == b"0.4.0"
+    assert verify("--version").strip() == b"0.4.1"
+    verify("cost", "--demo", "--sweep", "--json")
+    verify("cost", "--demo", "--sweep", "--html")
+    verify("cost", "--sweep", "-b", "521", "--json", raw=b"some text\n")
+    verify("cost", "--sweep", "--replay", "-", raw=b'"small"\n"second"\n')
+    verify("cost", "--sweep", "--replay", "-", "--html", raw=b'"small"\n"second"\n')
     assert verify("--count", raw=b"Hello, world!") == b"4\n"
     verify("init")
     verify("cost", "--demo", "--json")
@@ -91,6 +96,11 @@ def exercise(home: Path, commands):
         selected = verify("get", identifier, "-s", needle)
         assert needle.encode() in selected
         assert verify("get", identifier) == text.encode()
+    changes = verify("--changes", "a.patch")
+    assert b"@@ -1 +1" in changes and b"-old\n+new" in changes
+    assert verify("get", "last", "--changes") == changes
+    verify("cost", "--changes", "--json", "a.patch")
+    verify("--changes", "a.py", status=2)
     verify("pack", "--outline", "-b", "1800", *files)
     watch = ["pack", "--delta", "-b", "400", "a.c", "a.py", "a.rs"]
     verify(*watch)

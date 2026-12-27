@@ -1,4 +1,76 @@
-# ExactFold 0.4.0 measurements
+# ExactFold 0.4.1 measurements
+
+[Reproduce the public checks](benchmarks/README.md) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.4.1/measurements-0.4.1.json) · [Build guide](BUILD.md)
+
+These measurements count `o200k_base` text. They include view headers. They cannot establish model accuracy, prompt-cache behavior or subscription usage.
+
+## Review every edit
+
+For `git diff --no-color | exactfold --changes` we checked each added and removed row, its sign, its line number and the exact recovery of the original patch. The totals include the pipe suffix. Git columns count patch text alone. The comparison omits the common producer command.
+
+| Git history | Patches | File sections | Changed rows | Git -U3 | Git -U0 | All edits with `--changes` |
+|---|---:|---:|---:|---:|---:|---:|
+| Requests, ripgrep, Express | 252 | 569 | 6,519 | 179,169 | 140,028 | **114,636** |
+| [Axios](https://github.com/axios/axios/commit/b2cb45d5a533a5465c99559b16987e4d5fc08cbc) | 68 | 117 | 2,401 | 53,936 | 46,039 | **40,656** |
+
+In the first group the savings were 36.0% against Git with three context lines and 18.1% against zero context. This includes 1,260 tokens for invoking the filter. All 252 outputs cost less than `-U3` and 249 cost less than `-U0`. On Axios, all 68 cost less than either baseline.
+
+This is a review view. It omits unchanged code, hunk headings and index hashes. For a patch to apply or for surrounding logic, read the original. These are selected text patches. From 300 revisions in the first group we excluded 1 binary or large patch, 21 without qualifying targets and 26 rejected by input checks. For Axios the corresponding exclusions from 100 revisions were 15, 9 and 8. See the [selection rule](benchmarks/README.md#historical-patches).
+
+## What if a preview misses something?
+
+The 252 patches contain 467 target files with a distinctive changed line. A hit means the view contains a path and at least one such full line. A single patch may miss several targets. All totals include the pipe. A full read adds both `exactfold get ID` and the entire patch once.
+
+| Preview cap | Hits in 0.3.0 | Hits in 0.4.1 | Patches with a miss in 0.4.1 | First views in 0.4.1 | With a full read on each miss | With a full read after every partial preview |
+|---:|---:|---:|---:|---:|---:|---:|
+| 80 | 54 | 165 | 171 | 20,206 | 172,215 | 202,596 |
+| 120 | 180 | 278 | 80 | 29,060 | 142,459 | 210,476 |
+| 240 | 279 | 381 | 26 | 51,752 | 121,707 | 216,056 |
+| 400 | 336 | 428 | 10 | 72,228 | 121,188 | 219,884 |
+| 800 | 398 | 456 | 2 | 100,434 | 129,827 | 214,131 |
+| 1,600 | 431 | 462 | 1 | 125,687 | 146,376 | 211,391 |
+| 3,200 | 452 | 467 | 0 | 148,577 | 148,577 | 199,259 |
+
+The miss column uses an answer key. A live agent cannot count on knowing what it missed. At 400 tokens, reopening all 106 partial previews would cost **more than reading Git directly**. When the task needs the edits alone, `--changes` supplied every changed line for fewer tokens here than even the lowest total with selective full reads.
+
+## Measure a range of limits locally
+
+`exactfold cost --replay --sweep --html approved-results.jsonl > results.html` estimates every policy in a single pass. Each input starts without recent history. These are the same 6,212 accepted local outputs used below, totaling 4,307,060 tokens. The estimate charges a pipe on every call and a full retrieval on 10% of changed views in expectation. It excludes the cost of the report itself.
+
+| Per-result cap | Text emitted | Partial previews | Modeled reduction |
+|---:|---:|---:|---:|
+| Ordinary | 4,172,872 | 0 | 0.81% |
+| 80 | 409,078 | 5,082 | 79.42% |
+| 120 | 602,153 | 4,731 | 75.03% |
+| 240 | 1,111,693 | 3,851 | 63.56% |
+| 400 | 1,640,900 | 2,875 | 51.92% |
+| 800 | 2,510,068 | 1,566 | 33.12% |
+| 1,600 | 3,358,175 | 656 | 15.23% |
+| 3,200 | 3,975,510 | 167 | 3.12% |
+
+The aggregate counters matched 49,696 individual CLI views including independent token counts, with 21,928 byte-for-byte recovery checks. A low cap leaves more out. The session-aware 0.4.0 figures below answer a different question because they allow reuse of recent output.
+
+## Fresh processes on the same x86-64 host
+
+Values are median / 95th percentile in milliseconds across 180 launches per case per static Linux binary. Each round shuffled the order of the three versions. We excluded five warm-up launches per task. The filesystem cache may be warm. The source inputs are from 0.4.1. The log contains 2,500 generated lines.
+
+| Task | 0.3.0 | 0.4.0 | 0.4.1 |
+|---|---:|---:|---:|
+| Short text | 0.97 / 1.20 | 1.11 / 1.33 | 0.80 / 0.98 |
+| Count `src/render.rs` | 0.96 / 1.18 | 1.33 / 1.55 | 0.86 / 1.06 |
+| Read `src/runner.rs` | 3.24 / 3.66 | 2.86 / 3.17 | 2.33 / 2.61 |
+| Python definition | 11.84 / 12.82 | 4.43 / 5.09 | 3.70 / 4.16 |
+| Log preview at 400 | 10.94 / 11.96 | 8.02 / 8.73 | 7.37 / 8.01 |
+| Unchanged log | 2.30 / 2.59 | 2.59 / 2.94 | 2.07 / 2.30 |
+| Full log recovery | 1.47 / 1.74 | 2.26 / 2.58 | 1.75 / 1.98 |
+
+All seven medians improved against 0.4.0. Full recovery remained slower than in 0.3.0. These timings exclude model and network time.
+
+The 0.4.1 release passed 129 native Rust tests, 124 without optional grammars and 94 Python reference tests. Under QEMU, 37 ARM64 Rust tests passed and 115 CLI comparisons matched stdout, stderr and expected status. No ARM hardware speeds are inferred. Two independent builds produced identical binaries on each target.
+
+---
+
+## Earlier measurements for ExactFold 0.4.0
 
 [Public checks and reproduction commands](benchmarks/README.md) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.4.0/measurements-0.4.json) · [Previous 0.3.0 measurements](https://github.com/AKULA4212/exactfold/blob/v0.3.0/BENCHMARKS.md)
 
