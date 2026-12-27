@@ -1,8 +1,10 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use clap::Parser;
 use exactfold::{
     budget::{self, Options},
-    count, input, lines, render, repeat,
+    count, input,
+    navigation::Language,
+    render, repeat,
     storage::{self, Store, digest, unchanged},
     text,
 };
@@ -12,14 +14,23 @@ use std::env;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
+mod cost;
+mod mcp;
+mod pack;
+mod project;
+mod ranges;
+mod reader;
+mod recall;
+mod replay;
+mod runner;
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Default)]
 #[command(
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold get ID [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold purge | init",
-    after_help = "Read UTF-8 input from a file or stdin. Only -b permits clipping. Stored snapshots are private to the login and scoped by CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded; init checks it offline."
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json|--html] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
     /// Print the version number.
@@ -28,7 +39,7 @@ struct Args {
     /// Literal match, case insensitive. Repeat for OR.
     #[arg(short = 'q', value_name = "TEXT", group = "mode")]
     query: Vec<String>,
-    /// Context lines for literal matches and previews.
+    /// Context lines for literal matches and previews. Maximum context for diffs.
     #[arg(short = 'C', default_value_t = 2, value_name = "N")]
     context: usize,
     /// Save a starting point and print only a receipt.
@@ -37,8 +48,8 @@ struct Args {
     /// Compare to the last call with this label, then advance it.
     #[arg(short, long, group = "mode", value_name = "KEY")]
     key: Option<String>,
-    /// Compare with a fixed snapshot without advancing a label.
-    #[arg(long, group = "mode", value_name = "ID")]
+    /// Compare input or a get result to a saved ID, last or @KEY. Does not advance the label.
+    #[arg(long, group = "mode", value_name = "REF")]
     against: Option<String>,
     /// Explicitly allow a partial preview, including its header. Minimum 80.
     #[arg(short, long, value_name = "N")]
@@ -46,10 +57,13 @@ struct Args {
     /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
     #[arg(long, group = "mode", value_name = "PATH")]
     pointer: Option<String>,
-    /// Show Python definitions and their line ranges.
+    /// Override filename or saved language for --outline or -s. Stdin detects Git patches, otherwise Python.
+    #[arg(long, value_enum)]
+    lang: Option<Language>,
+    /// List code definitions, Markdown headings or files in a Git patch.
     #[arg(long, group = "mode")]
     outline: bool,
-    /// Select Python definitions by name or qualified path. May repeat.
+    /// Select a definition, Markdown heading or exact path in a Git patch. Repeat for OR.
     #[arg(short, long, group = "mode", value_name = "NAME")]
     symbol: Vec<String>,
     /// Include static same-file references with -s.
@@ -73,6 +87,9 @@ struct Args {
     id: Option<String>,
     #[arg(value_name = "FIRST:LAST")]
     range: Option<String>,
+    /// Exact 1-based Unicode scalar range for get, across the snapshot or within one selected line.
+    #[arg(long, value_name = "A:B")]
+    chars: Option<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -81,14 +98,67 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
-fn valid_name(name: &str) -> bool {
-    name.split('.').all(|segment| {
-        let mut chars = segment.chars();
-        chars
-            .next()
-            .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
-            && chars.all(unicode_ident::is_xid_continue)
-    })
+fn valid_ref(id: &str) -> bool {
+    valid_id(id) || id == "last" || id.strip_prefix('@').is_some_and(|x| !x.is_empty())
+}
+fn scoped_key(key: &str) -> Result<String> {
+    Ok(digest(
+        [
+            env::current_dir()?.as_os_str().as_bytes(),
+            b"\0",
+            key.as_bytes(),
+        ]
+        .concat(),
+    ))
+}
+/// A complete view staged for a short atomic write. The snapshot, latest
+/// label, recent fingerprints and ledger must either all commit or none do.
+struct Pending {
+    text: String,
+    mode: String,
+    source: usize,
+    shown: usize,
+    save: Option<(storage::Encoded, Option<String>)>,
+    visible: Option<(String, Vec<storage::Fingerprint>)>,
+}
+impl Pending {
+    fn new(mode: &str, text: String, source: usize, shown: usize) -> Self {
+        Self {
+            text,
+            mode: mode.into(),
+            source,
+            shown,
+            save: None,
+            visible: None,
+        }
+    }
+
+    fn from_snapshot(
+        mode: &str,
+        text: String,
+        snapshot: storage::Encoded,
+        source: usize,
+        key: Option<String>,
+    ) -> Self {
+        let shown = count(&text);
+        let mut result = Self::new(mode, text, source, shown);
+        result.save = Some((snapshot, key));
+        result
+    }
+
+    fn commit(self, db: &Store) -> Result<String> {
+        if let Some((scope, fingerprints)) = self.visible {
+            db.remember(&scope, &fingerprints)?;
+        }
+        if let Some((snapshot, key)) = self.save {
+            db.persist(&snapshot)?;
+            if let Some(key) = key {
+                db.track(&key, snapshot.id(), false)?;
+            }
+        }
+        db.record(&self.mode, self.source, self.shown)?;
+        Ok(self.text)
+    }
 }
 
 impl Args {
@@ -96,6 +166,14 @@ impl Args {
         let cmd = self.file.as_str();
         let data = !matches!(cmd, "stats" | "init" | "purge");
         let get = cmd == "get";
+        if !get && self.lang.or_else(|| Language::from_path(cmd)) == Some(Language::Python) {
+            ensure!(
+                self.symbol
+                    .iter()
+                    .all(|s| exactfold::navigation::valid_python(s)),
+                "Invalid Python name"
+            );
+        }
         if let Some(b) = self.budget {
             ensure!(
                 b >= budget::MIN && data && !self.only_count,
@@ -104,27 +182,29 @@ impl Args {
             );
         }
         if let Some(ref id) = self.against {
-            ensure!(valid_id(id), "--against requires a snapshot ID");
+            ensure!(
+                valid_ref(id),
+                "--against requires a snapshot ID, last or @KEY"
+            );
         }
         ensure!(
             cmd == "stats" || !self.all && !self.json,
             "--all and --json require stats"
         );
         let view_mode = self.pointer.is_some()
+            || self.against.is_some()
             || !self.query.is_empty()
             || self.outline
             || !self.symbol.is_empty();
-        let write_mode = self.key.is_some()
-            || self.against.is_some()
-            || self.baseline.is_some()
-            || self.only_count;
+        let write_mode = self.key.is_some() || self.baseline.is_some() || self.only_count;
         ensure!(
             get == self.id.is_some()
-                && self.id.as_deref().is_none_or(valid_id)
-                && (self.range.is_none() || get && !view_mode)
+                && self.id.as_deref().is_none_or(valid_ref)
+                && ((self.range.is_none() && self.chars.is_none()) || get && !view_mode)
                 && (data || !view_mode)
                 && (data && !get || !write_mode)
-                && self.symbol.iter().all(|s| valid_name(s))
+                && (self.lang.is_none() || self.outline || !self.symbol.is_empty())
+                && self.symbol.iter().all(|s| !s.trim().is_empty())
                 && self.query.iter().all(|s| !s.is_empty())
                 && self.key.as_deref() != Some("")
                 && self.baseline.as_deref() != Some(""),
@@ -133,128 +213,211 @@ impl Args {
         Ok(())
     }
 
-    fn targeted(&self, s: &str, id: &str, header: bool) -> Result<Option<(&'static str, String)>> {
+    fn targeted(
+        &self,
+        lang: Option<Language>,
+        s: &str,
+        id: &str,
+        header: bool,
+    ) -> Result<Option<(&'static str, String)>> {
         if let Some(path) = &self.pointer {
             return render::json_selection(s, id, path, self.budget, header).map(Some);
         }
         if self.outline || !self.symbol.is_empty() {
-            return render::python_selection(s, id, &self.symbol, self.related, self.budget)
-                .map(Some);
+            return render::Selection::parse(
+                Language::infer(lang, s),
+                s,
+                &self.symbol,
+                self.related,
+            )?
+            .render(s, id, self.budget)
+            .map(Some);
         }
         Ok(None)
     }
 
     fn recall(&self, db: &Store, id: &str) -> Result<String> {
         let raw = db.require(id)?;
-        if let Some((_, out)) = self.targeted(&raw, id, false)? {
+        if let Some(base) = &self.against {
+            return recall::compare(db, id, &raw, base, self.context, self.budget);
+        }
+        let lang = if self.lang.is_none() && (self.outline || !self.symbol.is_empty()) {
+            db.language(id)?
+        } else {
+            self.lang
+        };
+        if let Some((_, out)) = self.targeted(lang, &raw, id, false)? {
             db.record("read", 0, count(&out))?;
             return Ok(out);
         }
-        if self.range.is_none() && self.query.is_empty() {
-            let (total, _) = db.costs(id, &raw)?;
-            if self.budget.is_none_or(|b| total <= b) {
-                db.record("read", 0, total)?;
-                return Ok(raw);
-            }
-        }
-        let mut first = 1;
-        let mut s = raw.as_str();
-        if let Some(interval) = &self.range {
-            let Some((x, y)) = interval.split_once(':') else {
-                bail!("Use 1-based FIRST:LAST")
+        if let Some(interval) = &self.chars {
+            let input = match &self.range {
+                Some(r) => {
+                    let (a, b) = ranges::endpoints(r)?;
+                    ensure!(a == b, "Use a single line N:N with --chars, or omit N:N");
+                    ranges::exact(&raw, r, true)?
+                }
+                None => &raw,
             };
-            let index = |t: &str| -> Result<usize> {
-                ensure!(
-                    !t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()),
-                    "Use 1-based FIRST:LAST"
-                );
-                t.parse()
-                    .map_err(|_| anyhow::anyhow!("Use 1-based FIRST:LAST"))
-            };
-            first = index(x)?;
-            let last = index(y)?;
-            ensure!(first <= last, "Use 1-based FIRST:LAST");
-            let data = lines(s);
-            ensure!(first <= data.len(), "Range outside snapshot");
-            let start = data[..first - 1]
-                .iter()
-                .map(|line| line.len())
-                .sum::<usize>();
-            let len = data[first - 1..last.min(data.len())]
-                .iter()
-                .map(|line| line.len())
-                .sum::<usize>();
-            s = &s[start..start + len];
-        }
-        let mut out = if self.query.is_empty() {
-            s.to_owned()
-        } else {
-            text::select(s, &self.query, self.context)
-        };
-        if let Some(limit) = self.budget
-            && count(&out) > limit
-        {
-            out = budget::preview(
-                s,
-                id,
-                limit,
-                Options {
-                    terms: &self.query,
-                    context: self.context,
-                    first,
-                    structured: self.range.is_none(),
-                    ..Default::default()
+            let part = ranges::exact(input, interval, false)?;
+            let n = exactfold::tokens::within(part, self.budget.unwrap_or(usize::MAX)).ok_or_else(
+                || {
+                    anyhow::anyhow!(
+                        "Exact range exceeds budget. Narrow --chars or raise the budget."
+                    )
                 },
             )?;
+            db.record("read", 0, n)?;
+            return Ok(part.to_owned());
         }
+        let opts = Options {
+            terms: &self.query,
+            context: self.context,
+            view_budget: self.budget,
+            ..Default::default()
+        };
+        if !self.query.is_empty() {
+            let (_, out, n) = render::matches(&raw, id, opts, false)?;
+            db.record("read", 0, n)?;
+            return Ok(out);
+        }
+        let (s, first) = if let Some(interval) = &self.range {
+            // Legacy line ranges with a high endpoint past EOF stop at
+            // the last available line. Only strict --chars rejects overshoot.
+            let (first, last) = ranges::endpoints(interval)?;
+            let mut rows = raw.split_inclusive('\n');
+            let start = rows.by_ref().take(first - 1).map(str::len).sum::<usize>();
+            ensure!(start < raw.len(), "Range outside snapshot");
+            let len = rows.take(last - first + 1).map(str::len).sum::<usize>();
+            (&raw[start..start + len], first)
+        } else {
+            (raw.as_str(), 1)
+        };
+        // Stored estimates never decide whether to bypass an explicit cap.
+        let amount = match self.budget {
+            Some(limit) => exactfold::tokens::within(s, limit),
+            None if self.range.is_none() => Some(db.costs(id, &raw)?.0),
+            None => Some(count(s)),
+        };
+        if let Some(n) = amount {
+            db.record("read", 0, n)?;
+            return Ok(if self.range.is_none() {
+                raw
+            } else {
+                s.to_owned()
+            });
+        }
+        let limit = self.budget.expect("unbounded get returned above");
+        if self.range.is_some()
+            && s.starts_with("diff --git ")
+            && let Some(view) = render::patch_section(
+                &raw,
+                id,
+                limit,
+                first,
+                first + s.split_inclusive('\n').count() - 1,
+            )
+        {
+            db.record("read", 0, count(&view))?;
+            return Ok(view);
+        }
+        let out = budget::preview(
+            s,
+            id,
+            limit,
+            Options {
+                first,
+                structured: self.range.is_none(),
+                ..opts
+            },
+        )?;
         db.record("read", 0, count(&out))?;
         Ok(out)
     }
 
-    fn view(&self, db: &Store, s: String, thread: &str) -> Result<String> {
+    fn view(&self, s: String) -> Result<String> {
+        // The text can disambiguate stdin (a Git patch or a Python module).
+        // Validate and render explicit selectors before opening the store.
+        if self.outline || !self.symbol.is_empty() || self.pointer.is_some() {
+            let lang = self.lang.or_else(|| Language::from_path(&self.file));
+            let id = digest(&s);
+            let (mode, out) = self
+                .targeted(lang, &s, &id, true)?
+                .expect("explicit selector");
+            let n = count(&s);
+            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
+            let prepared = Pending::from_snapshot(mode, out, snapshot, n, None);
+            return with_store(|db, _| prepared.commit(db));
+        }
+        // Advancing a shared label is a read-modify-write operation. Serialize
+        // it from the first lookup so two comparisons cannot use a stale base.
+        if self.key.is_some() || self.against.is_some() {
+            return with_store(|db, thread| self.prepare(db, s, thread)?.commit(db));
+        }
+        let (thread, _) = session()?;
+        let conn = storage::open()?;
+        let db = Store {
+            db: &conn,
+            ns: namespace(&thread),
+        };
+        // A recent-output lookup is advisory. Concurrent renders may both
+        // show the same lines in full, but cannot claim to have seen output
+        // from an uncommitted view.
+        let prepared = self.prepare(&db, s, &thread)?;
+        transaction(conn, &thread, |db, _| prepared.commit(db))
+    }
+
+    fn prepare(&self, db: &Store, s: String, thread: &str) -> Result<Pending> {
         let id = digest(&s);
+        let lang = self.lang.or_else(|| Language::from_path(&self.file));
         let cwd = env::current_dir()?;
-        let key_for =
-            |key: &str| digest([cwd.as_os_str().as_bytes(), b"\0", key.as_bytes()].concat());
         if let Some(label) = &self.baseline {
             ensure!(!s.is_empty(), "Refusing to checkpoint an empty source");
             let n = count(&s);
-            db.save(&id, &s, n)?;
-            db.track(&key_for(label), &id, false)?;
+            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
             let msg = format!(
                 "[baseline stored: {} lines, exactfold get {id}]\n",
                 s.split_inclusive('\n').count()
             );
-            db.record("baseline", n, count(&msg))?;
-            return Ok(msg);
+            return Ok(Pending::from_snapshot(
+                "baseline",
+                msg,
+                snapshot,
+                n,
+                Some(scoped_key(label)?),
+            ));
         }
-        if let Some((mode, out)) = self.targeted(&s, &id, true)? {
-            let n = count(&s);
-            db.save(&id, &s, n)?;
-            db.record(mode, n, count(&out))?;
-            return Ok(out);
-        }
-        let key = self.key.as_deref().map(key_for);
-        let previous = if let Some(k) = &key {
-            db.previous(k)?
-        } else if let Some(against) = &self.against {
-            Some((against.clone(), db.require(against)?))
+        let key = self.key.as_deref().map(scoped_key).transpose()?;
+        let prior_id = if let Some(k) = &key {
+            db.tracked_id(k)?
         } else {
-            None
+            self.against
+                .as_deref()
+                .map(|r| recall::resolve(db, r))
+                .transpose()?
+        };
+        let previous = match prior_id {
+            Some(prior) if prior == id => {
+                if db.confirm(&id, &s)? {
+                    let (a, b) = db.costs(&id, &s)?;
+                    if let Some(k) = &key {
+                        db.track(k, &id, true)?;
+                    }
+                    return Ok(Pending::new("watch/unchanged", unchanged(&id), a, b));
+                }
+                ensure!(self.against.is_none(), storage::MISSING);
+                None
+            }
+            Some(prior) => {
+                let value = db.fetch(&prior)?;
+                ensure!(value.is_some() || self.against.is_none(), storage::MISSING);
+                value.map(|s| (prior, s))
+            }
+            None => None,
         };
         let old = previous
             .as_ref()
             .map(|(id, text)| (id.as_str(), text.as_str()));
-        if let Some((_, before)) = old
-            && before == s
-        {
-            let (a, b) = db.costs(&id, &s)?;
-            if let Some(k) = &key {
-                db.track(k, &id, true)?;
-            }
-            db.record("watch/unchanged", a, b)?;
-            return Ok(unchanged(&id));
-        }
         let watch = key.is_some() || self.against.is_some();
         let scope = digest(cwd.as_os_str().as_bytes());
         let recent = !thread.is_empty() && !self.independent && !watch && self.query.is_empty();
@@ -269,43 +432,36 @@ impl Args {
             context: self.context,
             old,
             missing: watch && old.is_none(),
+            view_budget: self.budget,
             ..Default::default()
         };
-        let mut view = render::render(&s, &id, &past, &salt, &opts);
-        if watch && !matches!(view.mode, "diff" | "inline diff") {
-            let msg = if let Some((old_id, before)) = old {
-                format!(
-                    "[changed vs {old_id}, {} → {} lines; current view, no diff · exactfold get {id}]\n",
-                    before.split_inclusive('\n').count(),
-                    s.split_inclusive('\n').count()
-                )
-            } else {
-                format!("[no prior baseline; new baseline {id}]\n")
-            };
-            view.replace(view.mode, msg + &view.text);
+        let view = render::bounded(&s, &id, &past, &salt, opts)?;
+        let mut visible = None;
+        if recent && view.mode != "preview" {
+            visible = Some((scope, repeat::visible(&s, view.mode, &view.text, &salt)));
         }
-        if let Some(limit) = self.budget
-            && view.shown > limit
-        {
-            view.replace("preview", budget::preview(&s, &id, limit, opts)?);
-        } else if recent {
-            db.remember(&scope, &repeat::visible(&s, view.mode, &view.text, &salt))?;
-        }
-        if watch || view.mode != "raw" {
-            db.save(&id, &s, view.source)?;
-        }
-        if let Some(k) = key {
-            db.track(&k, &id, false)?;
-        }
+        let save = if watch || view.mode != "raw" {
+            Some((storage::Encoded::new(&id, &s, view.source, lang)?, key))
+        } else {
+            None
+        };
         let mode = if watch {
             format!("watch/{}", view.mode)
         } else {
             view.mode.to_owned()
         };
-        db.record(&mode, view.source, view.shown)?;
-        Ok(match view.text {
+        let (source, shown) = (view.source, view.shown);
+        let text = match view.text {
             std::borrow::Cow::Borrowed(_) => s,
             std::borrow::Cow::Owned(out) => out,
+        };
+        Ok(Pending {
+            text,
+            mode,
+            source,
+            shown,
+            save,
+            visible,
         })
     }
 }
@@ -334,43 +490,92 @@ fn run(mut args: Args) -> Result<String> {
     if args.only_count {
         return Ok(format!("{}\n", count(&raw)));
     }
-    let thread = env::var("CODEX_THREAD_ID").unwrap_or_default();
-    let ns = digest(if thread.is_empty() {
-        "local"
-    } else {
-        thread.as_str()
-    });
-    let mut conn = storage::open()?;
+    if !matches!(cmd, "stats" | "purge" | "get") {
+        return args.view(raw);
+    }
+    with_store(|db, _| match cmd {
+        "stats" => db.report(args.all, args.json),
+        "purge" => db.purge(),
+        "get" => args.recall(db, &recall::resolve(db, args.id.as_ref().unwrap())?),
+        _ => unreachable!(),
+    })
+}
+
+fn session() -> Result<(String, &'static str)> {
+    for (name, kind) in [
+        ("EXACTFOLD_SESSION", "explicit"),
+        ("CODEX_THREAD_ID", "codex"),
+    ] {
+        if let Some(raw) = env::var_os(name).filter(|s| !s.is_empty()) {
+            let value = raw
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{name} must be UTF-8"))?;
+            return Ok((
+                if kind == "explicit" {
+                    format!("\0named:{value}")
+                } else {
+                    value
+                },
+                kind,
+            ));
+        }
+    }
+    Ok((String::new(), "local"))
+}
+
+fn namespace(thread: &str) -> String {
+    digest(if thread.is_empty() { "local" } else { thread })
+}
+
+fn with_store<T>(f: impl FnOnce(&Store, &str) -> Result<T>) -> Result<T> {
+    let (thread, _) = session()?;
+    transaction(storage::open()?, &thread, f)
+}
+
+fn transaction<T>(
+    mut conn: rusqlite::Connection,
+    thread: &str,
+    f: impl FnOnce(&Store, &str) -> Result<T>,
+) -> Result<T> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let db = Store { db: &tx, ns };
-    let output = match cmd {
-        "stats" => db.report(args.all, args.json)?,
-        "purge" => db.purge()?,
-        "get" => args.recall(&db, args.id.as_ref().unwrap())?,
-        _ => args.view(&db, raw, &thread)?,
+    let db = Store {
+        db: &tx,
+        ns: namespace(thread),
     };
+    let output = f(&db, thread)?;
     tx.commit()?;
     Ok(output)
 }
 
 fn main() -> ExitCode {
     // SAFETY: set once while single-threaded, before opening any output files.
-    unsafe {
-        libc::umask(0o077);
-    }
-    let args = Args::parse();
-    match run(args) {
+    let inherited = unsafe { libc::umask(0o077) };
+    let command = env::args_os().nth(1);
+    let mut code = 0;
+    let result = match command.as_deref().and_then(|s| s.to_str()) {
+        Some("run") => runner::run(inherited, &mut code),
+        Some("mcp") => mcp::run(),
+        Some("pack") => pack::run(),
+        Some("cost") => cost::run(),
+        Some("save") => recall::save(),
+        Some("recent") => recall::recent(),
+        Some("find") => recall::find(),
+        Some("doctor") => recall::doctor(&mut code),
+        _ => run(Args::parse()),
+    };
+    let failure = if code == 0 { 2 } else { code };
+    match result {
         Ok(text) => match io::stdout().lock().write_all(text.as_bytes()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            Ok(()) => ExitCode::from(code),
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(code.max(1)),
             Err(e) => {
                 eprintln!("exactfold: {e}");
-                ExitCode::from(2)
+                ExitCode::from(failure)
             }
         },
         Err(e) => {
-            eprintln!("exactfold: {e}");
-            ExitCode::from(2)
+            eprintln!("exactfold: {e:#}");
+            ExitCode::from(failure)
         }
     }
 }

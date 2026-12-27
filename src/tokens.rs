@@ -161,6 +161,70 @@ fn piece_len(s: &str) -> usize {
     }
 }
 
+/// Fast path for entirely ASCII inputs. The Unicode path above is the
+/// reference for all boundary cases, including vertical tabs and CRLF.
+#[inline]
+fn ascii_piece(s: &str) -> usize {
+    let b = s.as_bytes();
+    let first = b[0];
+    if first.is_ascii_digit() {
+        return if !b.get(1).is_some_and(u8::is_ascii_digit) {
+            1
+        } else if b.get(2).is_some_and(u8::is_ascii_digit) {
+            3
+        } else {
+            2
+        };
+    }
+    let word = if first.is_ascii_alphabetic() {
+        0
+    } else if !matches!(first, b'\r' | b'\n') && b.get(1).is_some_and(u8::is_ascii_alphabetic) {
+        1
+    } else {
+        usize::MAX
+    };
+    if word != usize::MAX {
+        let mut i = word;
+        while b.get(i).is_some_and(u8::is_ascii_uppercase) {
+            i += 1;
+        }
+        while b.get(i).is_some_and(u8::is_ascii_lowercase) {
+            i += 1;
+        }
+        return i + contraction(&s[i..]);
+    }
+    let space = |v: &u8| matches!(v, b' ' | b'\t'..=b'\r');
+    let start = usize::from(first == b' ');
+    let mut i = start;
+    while b
+        .get(i)
+        .is_some_and(|v| !space(v) && !v.is_ascii_alphanumeric())
+    {
+        i += 1;
+    }
+    if i > start {
+        while matches!(b.get(i), Some(b'\r' | b'\n' | b'/')) {
+            i += 1;
+        }
+        return i;
+    }
+    let mut end = 0;
+    let mut nl = 0;
+    while b.get(end).is_some_and(space) {
+        end += 1;
+        if matches!(b[end - 1], b'\r' | b'\n') {
+            nl = end;
+        }
+    }
+    if nl > 0 {
+        nl
+    } else if end > 1 && end < b.len() {
+        end - 1
+    } else {
+        end
+    }
+}
+
 /// A local table is faster for short pieces than maintaining a heap.
 fn short(p: &[u8]) -> usize {
     let mut positions = [0u8; 65];
@@ -244,14 +308,40 @@ fn count_piece(p: &[u8]) -> usize {
     }
 }
 
-pub fn count(mut text: &str) -> usize {
+pub fn count(text: &str) -> usize {
+    scan::<false>(text, usize::MAX)
+}
+
+/// Stop at an already-tokenized piece boundary. Future pieces cannot merge
+/// with it, so a partially counted candidate can be rejected without guessing.
+pub(crate) fn exceeds(text: &str, limit: usize) -> bool {
+    scan::<true>(text, limit) > limit
+}
+/// Return the exact count or stop as soon as the token cap is exceeded.
+pub fn within(text: &str, limit: usize) -> Option<usize> {
+    let n = scan::<true>(text, limit);
+    (n <= limit).then_some(n)
+}
+
+fn scan<const LIMITED: bool>(text: &str, limit: usize) -> usize {
+    if text.is_ascii() {
+        pieces::<LIMITED, true>(text, limit)
+    } else {
+        pieces::<LIMITED, false>(text, limit)
+    }
+}
+fn pieces<const LIMITED: bool, const ASCII: bool>(mut text: &str, limit: usize) -> usize {
     let mut result = 0;
     let mut cache = (text.len() >= 1024).then(|| vec![(&[][..], 0); 2048]);
     while !text.is_empty() {
-        let len = piece_len(text);
+        let len = if ASCII {
+            ascii_piece(text)
+        } else {
+            piece_len(text)
+        };
         debug_assert_ne!(len, 0);
         let p = &text.as_bytes()[..len];
-        result += if len <= 1 {
+        result += if len <= 1 || (len <= 3 && p.iter().all(u8::is_ascii_digit)) {
             1
         } else if let Some(table) = cache.as_mut().filter(|_| len <= 128) {
             let item = &mut table[hash(p) % 2048];
@@ -262,7 +352,73 @@ pub fn count(mut text: &str) -> usize {
         } else {
             count_piece(p)
         };
+        if LIMITED && result > limit {
+            return result;
+        }
         text = &text[len..];
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_ascii_scan_keeps_the_same_piece_boundaries() {
+        fn compare(s: &str) {
+            let mut rest = s;
+            while !rest.is_empty() {
+                let n = piece_len(rest);
+                assert!(n > 0);
+                assert_eq!(ascii_piece(rest), n, "{:?}", rest.as_bytes());
+                rest = &rest[n..];
+            }
+        }
+        for i in 0u8..=127 {
+            for j in 0u8..=127 {
+                let raw = [i, j, b'A', b'b', b'\'', b's', b'\n', b'/', b' ', i, j];
+                compare(std::str::from_utf8(&raw).unwrap());
+            }
+        }
+        let mut rand = 54_u32;
+        for _ in 0..2500 {
+            let s = (0..135)
+                .map(|_| {
+                    rand = rand.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    char::from((rand >> 25) as u8)
+                })
+                .collect::<String>();
+            compare(&s);
+        }
+    }
+    #[test]
+    fn early_rejection_has_exact_boundaries() {
+        for s in [
+            "".into(),
+            "a".into(),
+            "🙂 Hello, world!\r\n".into(),
+            "電車Привет! 12345 !!\n".repeat(335),
+            "–…🚗".repeat(4096),
+            "  \t\n".repeat(1245),
+            " ab-cd ".repeat(790),
+        ] {
+            let n = count(&s);
+            for k in [
+                0,
+                1,
+                2,
+                64,
+                80,
+                400,
+                n.saturating_sub(1),
+                n,
+                n + 1,
+                usize::MAX,
+            ] {
+                assert_eq!(within(&s, k), (n <= k).then_some(n));
+                assert_eq!(exceeds(&s, k), n > k);
+            }
+        }
+    }
 }

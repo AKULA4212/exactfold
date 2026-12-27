@@ -1,0 +1,3 @@
+interface:
+  display_name: "ExactFold"
+  short_description: "Inspect long tool output and retrieve exact lines"

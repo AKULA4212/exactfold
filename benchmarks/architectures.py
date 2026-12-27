@@ -1,0 +1,136 @@
+"""Compare static Linux packages on x86-64 with qemu-aarch64. Use trusted builds."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def exercise(home: Path, commands):
+    envs = []
+    calls = 0
+    for i in range(len(commands)):
+        folder = home / str(i)
+        folder.mkdir(mode=0o700)
+        envs.append(
+            {
+                "PATH": os.defpath,
+                "LC_ALL": "C.UTF-8",
+                "XDG_RUNTIME_DIR": str(folder),
+                "EXACTFOLD_SESSION": "equivalence",
+            }
+        )
+
+    def verify(*args, raw=b"", status=0):
+        nonlocal calls
+        trials = []
+        for cmd, env in zip(commands, envs, strict=True):
+            result = subprocess.run(
+                [*cmd, *args],
+                input=raw,
+                env=env,
+                cwd=home,
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+            assert result.returncode == status, (calls, args, result.returncode)
+            trials.append((result.stdout, result.stderr))
+        assert trials[0] == trials[1], (calls, args)
+        calls += 1
+        return trials[0][0]
+
+    assert verify("--version").strip() == b"0.4.0"
+    assert verify("--count", raw=b"Hello, world!") == b"4\n"
+    verify("init")
+    verify("cost", "--demo", "--json")
+    assert b"{{DATA}}" not in verify("cost", "--demo", "--html")
+    verify("cost", "--replay", "-", "--json", raw=b'"test"\n"unrelated"\n')
+    verify(
+        "run", "-b", "100", "--", "/bin/sh", "-c", "echo failure >&2; exit 7", status=7
+    )
+    verify("run", "--delta", "--", "/usr/bin/printf", "hello")
+    assert b"unchanged" in verify("run", "--delta", "--", "/usr/bin/printf", "hello")
+    verify("--count", raw=b"test\x00bad", status=2)
+    verify("-b", "79", raw=b"", status=2)
+    rng = random.Random(38907)
+    alphabet = "ΔЖßβкофе中🍃𐐷𐀅😀e\u0301# \t\n/Ab_0123."
+    for size in [1, 2, 7, 31, 128, 1024, 18055]:
+        for _ in range(3):
+            source = "".join(rng.choices(alphabet, k=size)).encode("utf-8")
+            verify("--count", raw=source)
+            verify("--independent", "-b", "130", raw=source)
+
+    files = {
+        "a.py": "def run():\n    return 'тест'\n",
+        "a.rs": "fn run() -> u32 { 42 }\n",
+        "a.ts": "export function run(): number { return 42 }\n",
+        "a.tsx": "export function run() { return <div/> }\n",
+        "a.js": "function run() { return 42 }\n",
+        "a.go": "package main\nfunc run() int { return 42 }\n",
+        "a.java": "class One { int run() {return 42;} }\n",
+        "a.lua": "function run() return 42 end\n",
+        "a.sh": "run() { printf ok; }\n",
+        "a.cpp": "int run() { return 42; }\n",
+        "a.c": "int run() { return 42; }\n",
+        "a.md": "# run\n\nExample\n",
+        "a.patch": "diff --git a/a.c b/a.c\n--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-old\n+new\n",
+    }
+    for file, text in files.items():
+        path = home / file
+        path.write_text(text, encoding="utf-8")
+        identifier = hashlib.sha256(text.encode()).hexdigest()[:16]
+        assert identifier.encode() in verify("--outline", file)
+        needle = "a.c" if file.endswith(".patch") else "run"
+        selected = verify("get", identifier, "-s", needle)
+        assert needle.encode() in selected
+        assert verify("get", identifier) == text.encode()
+    verify("pack", "--outline", "-b", "1800", *files)
+    watch = ["pack", "--delta", "-b", "400", "a.c", "a.py", "a.rs"]
+    verify(*watch)
+    assert b"unchanged" in verify(*watch)
+    (home / "a.c").write_text("int run() { return 51; }\n", encoding="utf-8")
+    assert b"51" in verify(*watch)
+    before = json.dumps([{"item": i, "price": i * 7919} for i in range(1200)]).encode()
+    records = json.loads(before)
+    records[29]["price"] = 99117
+    records[983]["price"] = 12345
+    after = json.dumps(records).encode()
+    verify("save", "-k", "a", raw=before)
+    verify("save", "-k", "b", raw=after)
+    assert b"99117" in verify("get", "@b", "--against", "@a")
+    verify("get", "@b", "--against", "@a", "-b", "100")
+    assert verify("get", "@b", "--pointer", "/29/price").strip() == b"99117"
+    verify("find", "99117")
+    verify("get", "last", "1:1", "--chars", "7:44")
+    verify("stats", "--json")
+    verify("purge")
+    verify("get", "last", status=2)
+    return calls
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("x86")
+    parser.add_argument("arm")
+    parser.add_argument("--qemu", default="qemu-aarch64-static")
+    args = parser.parse_args()
+    commands = [
+        [str(Path(args.x86).resolve(strict=True))],
+        [args.qemu, str(Path(args.arm).resolve(strict=True))],
+    ]
+    with tempfile.TemporaryDirectory() as work:
+        calls = exercise(Path(work), commands)
+    print(f"{calls} checks with identical stdout, stderr and expected exit status")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions enabled")
+    main()

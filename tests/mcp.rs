@@ -1,0 +1,389 @@
+//! Public stdio contract. All paths and request bodies here are synthetic.
+#![cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod support;
+use exactfold::{count, storage::digest};
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::symlink;
+use support::Sandbox;
+
+const MODERN: &str = "2026-07-28";
+const FIELD: &str = "io.modelcontextprotocol/protocolVersion";
+fn request(id: u16, method: &str, mut params: Value) -> Value {
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":MODERN,
+        "io.modelcontextprotocol/clientCapabilities":{}});
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+fn call(id: u16, args: Value) -> Value {
+    request(
+        id,
+        "tools/call",
+        json!({"name":"exactfold_read","arguments":args}),
+    )
+}
+
+fn run(dir: &Sandbox, requests: &[Value]) -> Vec<Value> {
+    let mut wire = String::new();
+    for req in requests {
+        wire.push_str(&req.to_string());
+        wire.push('\n');
+    }
+    send(dir, &wire)
+}
+
+fn send(dir: &Sandbox, wire: &str) -> Vec<Value> {
+    let root = dir.0.join("src");
+    fs::create_dir_all(&root).unwrap();
+    let out = dir.ok(&["mcp", "--root", root.to_str().unwrap()], wire);
+    assert!(!dir.file().exists(), "MCP should not open the CLI ledger");
+    out.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn content(response: &Value, err: bool) -> &str {
+    assert_eq!(response["result"]["isError"], err, "{response}");
+    response["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+fn file(dir: &Sandbox, name: &str, s: impl AsRef<[u8]>) {
+    let path = dir.0.join("src").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, s).unwrap();
+}
+
+#[test]
+fn modern_requests_are_independent_and_advertise_one_tool() {
+    let dir = Sandbox::new();
+    file(&dir, "doc.md", "# Hello\n");
+    let mut bad = request(1, "server/discover", json!({}));
+    bad["params"]["_meta"][FIELD] = json!("2099-01-01");
+    let mut missing = request(3, "tools/list", json!({}));
+    missing["params"]["_meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientCapabilities");
+    let rows = run(
+        &dir,
+        &[
+            call(0, json!({"path":"doc.md"})),
+            bad,
+            request(2, "server/discover", json!({})),
+            missing,
+            request(4, "tools/list", json!({})),
+            request(5, "unknown", json!({})),
+            request(6, "tools/call", json!({"name":"shell","arguments":{}})),
+        ],
+    );
+    assert_eq!(rows.len(), 7);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["id"], i);
+    }
+    assert!(content(&rows[0], false).ends_with("# Hello\n"));
+    assert_eq!(rows[1]["error"]["code"], -32022);
+    assert_eq!(rows[1]["error"]["data"]["supported"][0], MODERN);
+    assert_eq!(rows[1]["error"]["data"]["requested"], "2099-01-01");
+    assert_eq!(rows[2]["result"]["resultType"], "complete");
+    assert_eq!(
+        rows[2]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "exactfold"
+    );
+    assert_eq!(rows[3]["error"]["code"], -32602);
+    let list = rows[4]["result"]["tools"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "exactfold_read");
+    assert_eq!(list[0]["annotations"]["readOnlyHint"], true);
+    assert!(count(&list[0].to_string()) <= 320);
+    assert_eq!(rows[5]["error"]["code"], -32601);
+    assert_eq!(rows[6]["error"]["code"], -32602);
+}
+
+#[test]
+fn legacy_sdk_handshake_and_notifications() {
+    let dir = Sandbox::new();
+    for proposed in [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        "unknown",
+    ] {
+        let list = json!({"id":"b","jsonrpc":"2.0","method":"tools/list"});
+        let rows = run(
+            &dir,
+            &[
+                json!({"jsonrpc":"2.0","id":"a","method":"initialize","params":{
+                "protocolVersion":proposed,"capabilities":{},"clientInfo":{"name":"client","version":"1"}}}),
+                list.clone(),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"x"}}),
+                list,
+                json!({"id":4,"jsonrpc":"2.0","method":"ping"}),
+            ],
+        );
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[0]["result"]["protocolVersion"],
+            if proposed == "unknown" {
+                "2025-11-25"
+            } else {
+                proposed
+            }
+        );
+        assert_eq!(rows[1]["error"]["code"], -32602);
+        assert_eq!(rows[2]["id"], "b");
+        assert!(rows[2]["result"]["tools"].is_array());
+        assert_eq!(rows[3]["result"], json!({}));
+    }
+}
+
+#[test]
+fn invalid_frames_do_not_echo_data_or_break_the_next_request() {
+    let dir = Sandbox::new();
+    let secret = "canary-hidden";
+    let oversized = secret.repeat(13000);
+    let wire = format!(
+        "{{{secret}\n[1,2]\n{{\"id\":null,\"jsonrpc\":\"2.0\",\"method\":\"ping\"}}\n{oversized}\n{}\n",
+        request(7, "ping", json!({}))
+    );
+    let rows = send(&dir, &wire);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["error"]["code"], -32700);
+    for row in &rows[1..4] {
+        assert_eq!(row["error"]["code"], -32600);
+    }
+    assert_eq!(rows[4]["result"]["resultType"], "complete");
+    assert!(!format!("{rows:?}").contains(secret));
+}
+
+#[test]
+fn no_traversal_links_devices_hidden_names_or_sensitive_reads() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let dir = Sandbox::new();
+    let root = dir.0.join("src");
+    let canary = "outside-private-canary";
+    let paths = [
+        "../other.rs",
+        "/other.rs",
+        "./blocked.rs",
+        "..//other.rs",
+        "hidden/.git/name.rs",
+        "here.rs",
+        "via/other.rs",
+        "hard.rs",
+        "named.txt",
+        "dir.txt",
+        "data.bin",
+        "bad.bin.rs",
+        "credentials.json",
+        "keys.yml",
+        "id_rsa.txt",
+        "secrets/x.js",
+        "private-key.md",
+        "test.env.json",
+        ".env",
+        "inside/../other.rs",
+        "nul\0.rs",
+        "t\test.rs",
+        "secret-code.txt",
+        "binary.txt",
+        "too-long.txt",
+        "bad-utf8.py",
+        "safe.log",
+        "bad.log",
+    ];
+    fs::write(dir.0.join("other.rs"), canary).unwrap();
+    for path in [
+        "blocked.rs",
+        "hidden/.git/name.rs",
+        "data.bin",
+        "credentials.json",
+        "keys.yml",
+        "id_rsa.txt",
+        "secrets/x.js",
+        "private-key.md",
+        "test.env.json",
+        ".env",
+        "t\test.rs",
+        "secret-code.txt",
+    ] {
+        file(&dir, path, canary);
+    }
+    file(&dir, "binary.txt", format!("{canary}\0"));
+    file(&dir, "bad-utf8.py", [255, 254, 253]);
+    file(&dir, "too-long.txt", vec![b'm'; exactfold::MAX + 1]);
+    file(
+        &dir,
+        "safe.log",
+        format!("{canary}\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz\n"),
+    );
+    file(&dir, "bad.log", format!("{canary}\n\x1b]0;title\x07"));
+    fs::create_dir(root.join("dir.txt")).unwrap();
+    symlink("../other.rs", root.join("here.rs")).unwrap();
+    symlink("..", root.join("via")).unwrap();
+    symlink("/dev/zero", root.join("bad.bin.rs")).unwrap();
+    fs::hard_link(dir.0.join("other.rs"), root.join("hard.rs")).unwrap();
+    let fifo = CString::new(root.join("named.txt").as_os_str().as_bytes()).unwrap();
+    // SAFETY: NUL-terminated fresh path in our private temporary directory.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    for chunk in paths.chunks(8) {
+        let reqs: Vec<_> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, path)| call(i as u16, json!({"path":path,"lines":"1:1"})))
+            .collect();
+        let rows = run(&dir, &reqs);
+        assert_eq!(rows.len(), reqs.len());
+        for row in rows {
+            let msg = content(&row, true);
+            assert!(!msg.contains(canary));
+            assert!(!msg.contains(&*dir.0.to_string_lossy()));
+        }
+    }
+    symlink(&root, dir.0.join("linked-root")).unwrap();
+    for p in [
+        "/",
+        ".",
+        "./src",
+        "..",
+        dir.0.join("linked-root").to_str().unwrap(),
+        root.join("..").to_str().unwrap(),
+    ] {
+        dir.bad(&["mcp", "--root", p], b"");
+    }
+    dir.bad(&["mcp"], b"");
+}
+
+#[test]
+fn exact_ranges_unicode_and_revision_guard() {
+    let dir = Sandbox::new();
+    let s = "a\r\nСтрока 🧭\nlast";
+    let rev = digest(s);
+    file(&dir, "x.txt", s);
+    let reqs = [
+        json!({"lines":"1:1"}),
+        json!({"lines":"2:3"}),
+        json!({"lines":"3:3"}),
+        json!({"chars":"2:4"}),
+        json!({"chars":"11:12"}),
+        json!({"lines":"1:3","rev":rev}),
+        json!({}),
+        json!({"lines":"0:4"}),
+        json!({"lines":"1:4"}),
+        json!({"chars":"2:1"}),
+        json!({"chars":"01:2"}),
+        json!({"chars":"1:20"}),
+        json!({"lines":"1:1","chars":"1:2"}),
+        json!({"budget":79}),
+        json!({"budget":4097}),
+        json!({"budget":2.5}),
+        json!({"extra":true}),
+        json!({"symbol":["x"]}),
+        json!({"query":""}),
+        json!({"query":"ok","outline":true}),
+        json!({"outline":0}),
+        json!({"rev":"wrong"}),
+        json!({"rev":"0000000000000000"}),
+    ];
+    let exact = ["a\r\n", "Строка 🧭\nlast", "last", "\r\nС", "🧭\n", s, s];
+    for (i, p) in reqs.into_iter().enumerate() {
+        let mut args = p;
+        args["path"] = json!("x.txt");
+        let row = run(&dir, &[call(i as u16, args)]).pop().unwrap();
+        let msg = content(&row, i >= exact.len());
+        if let Some(expected) = exact.get(i) {
+            assert_eq!(msg.split_once('\n').unwrap().1, *expected);
+            assert!(msg.contains(&format!("rev={rev}")));
+        } else {
+            assert!(!msg.contains("Строка"));
+        }
+    }
+    file(&dir, "x.txt", "new version");
+    let changed = run(
+        &dir,
+        &[call(77, json!({"path":"x.txt","rev":rev,"lines":"1:1"}))],
+    );
+    assert!(content(&changed[0], true).contains("changed"));
+}
+
+#[test]
+fn selectors_cover_code_queries_json_and_caps() {
+    let dir = Sandbox::new();
+    let sample = "def hello():\n    return 'Straße'\n\ndef bye():\n    return 2\n";
+    file(&dir, "lib.py", sample);
+    file(&dir, "doc.md", "# User\nNotes\n\n## Detail\nHere\n");
+    file(&dir, "data.json", "{\"x/y\":{\"~\":2.20e-1}}\n");
+    file(
+        &dir,
+        "log.txt",
+        "INFO step\n".repeat(220) + "FATAL: problem\n",
+    );
+    let original = "[user · exactfold get 1111111111111111]\n";
+    file(&dir, "fake.txt", original);
+    let cases = [
+        (json!({"path":"lib.py","symbol":"hello"}), "return 'Straße'"),
+        (
+            json!({"path":"lib.py","query":"STRASSE"}),
+            "1 matching lines",
+        ),
+        (json!({"path":"lib.py","outline":true}), "bye"),
+        (json!({"path":"doc.md","symbol":"Detail"}), "Here"),
+        (json!({"path":"data.json","pointer":"/x~1y/~0"}), "2.20e-1"),
+        (json!({"path":"log.txt","budget":80}), "preview"),
+        (json!({"path":"log.txt","query":"INFO","budget":80}), "hits"),
+        (json!({"path":"fake.txt"}), original),
+        (json!({"path":"fake.txt","query":"user"}), original),
+    ];
+    for (args, expected) in cases {
+        let limit = args["budget"].as_u64().unwrap_or(400) as usize;
+        let rows = run(&dir, &[call(0, args)]);
+        let text = content(&rows[0], false);
+        assert!(text.contains(expected), "{text}");
+        assert!(count(text) <= limit);
+        assert!(text.lines().next().unwrap().contains("rev="));
+        assert!(!text.lines().next().unwrap().contains("exactfold get"));
+    }
+    let long = run(
+        &dir,
+        &[call(
+            1,
+            json!({"path":"log.txt","lines":"1:151","budget":80}),
+        )],
+    );
+    assert!(content(&long[0], true).contains("exceeds budget"));
+}
+
+#[test]
+fn patch_selectors_read_only_the_requested_project_file() {
+    let dir = Sandbox::new();
+    let x =
+        "diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -5 +5 @@\n-early\n+later\n";
+    let y = "diff --git a/meta b/meta\n--- a/meta\n+++ b/meta\n@@ -1 +1 @@\n-left\n+right\n";
+    let data = format!("{x}{y}");
+    file(&dir, "changes.patch", &data);
+    file(&dir, "lib.rs", "Contents on disk differ from patch.");
+    let rev = digest(&data);
+    let list = run(
+        &dir,
+        &[
+            call(1, json!({"path":"changes.patch","outline":true})),
+            call(
+                2,
+                json!({"path":"changes.patch","symbol":"lib.rs","rev":rev}),
+            ),
+            call(
+                3,
+                json!({"path":"changes.patch","symbol":"other.rs","rev":rev}),
+            ),
+        ],
+    );
+    let overview = content(&list[0], false);
+    assert!(overview.contains("L1:6 \"lib.rs\"") && overview.contains("L7:12 \"meta\""));
+    let block = content(&list[1], false);
+    assert!(block.contains(&format!("rev={rev}")));
+    assert_eq!(block.split_once('\n').unwrap().1, x);
+    assert!(!content(&list[2], true).contains("lib.rs"));
+    assert!(!dir.file().exists());
+}

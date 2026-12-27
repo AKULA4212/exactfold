@@ -12,11 +12,13 @@ pub const MIN: usize = 80;
 pub struct Options<'a> {
     pub terms: &'a [String],
     pub context: usize,
+    pub view_budget: Option<usize>,
     pub first: usize,
     pub old: Option<(&'a str, &'a str)>,
     pub missing: bool,
     pub outline: Option<&'a str>,
     pub spans: Option<&'a [(usize, usize)]>,
+    pub fragments: Option<&'a [(usize, usize)]>,
     pub note: &'a str,
     pub structured: bool,
 }
@@ -25,11 +27,13 @@ impl Default for Options<'_> {
         Self {
             terms: &[],
             context: 2,
+            view_budget: None,
             first: 1,
             old: None,
             missing: false,
             outline: None,
             spans: None,
+            fragments: None,
             note: "",
             structured: true,
         }
@@ -71,21 +75,50 @@ fn header(kept: &[Item], ranked: &Ranking, id: &str, scope: &str, query: bool) -
     format!("[{}]\n", fields.join(" · "))
 }
 
-fn fragment(text: &str, pivot: usize, limit: usize) -> String {
-    // Keep an index of UTF-8 boundaries. Never cut into a code point.
-    let mut starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
-    let n = starts.len();
-    starts.push(text.len());
+pub(super) fn fragment(text: &str, pivot: usize, limit: usize) -> String {
+    let ascii = text.is_ascii();
+    let n = if ascii {
+        text.len()
+    } else {
+        text.chars().count()
+    };
     let pivot = pivot.min(n.saturating_sub(1));
     let (mut low, mut high, mut best) = (0, n.min(limit.saturating_mul(8)), String::new());
+    let origin = |size| pivot.saturating_sub(size / 4).min(n - size);
+    // All candidate windows nest inside the largest one. Even a single
+    // 4 MiB line needs no index for ASCII, or only a local one for UTF-8.
+    let left = origin(high);
+    let mut starts = Vec::new();
+    if !ascii {
+        starts.extend(
+            text.char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(text.len()))
+                .skip(left)
+                .take(high + 1),
+        );
+    }
+    let byte = |char_index: usize| {
+        if ascii {
+            char_index
+        } else {
+            starts[char_index - left]
+        }
+    };
+    let colors = text.as_bytes().contains(&0x1b);
     while low < high {
         let size = (low + high).div_ceil(2);
-        let i = pivot.saturating_sub(size / 4).min(n - size);
+        let i = origin(size);
         let mut part = String::new();
         if i != 0 {
             part.push('…');
         }
-        part.push_str(&text[starts[i]..starts[i + size]]);
+        let (a, b) = (byte(i), byte(i + size));
+        part.push_str(if colors {
+            crate::input::intact(text, a, b)
+        } else {
+            &text[a..b]
+        });
         if i + size < n {
             part.push('…');
         }
@@ -129,10 +162,41 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
         if row.mate.is_some() {
             cap = cap.min(10.max(room.saturating_sub(5) / 2));
         } else if important > 1 && mark.important() {
-            cap = cap.min(16.max(target));
+            // A compiler location and its message form a single piece of
+            // evidence. Prefer it to two incidental context lines.
+            let diagnostic = terms.is_empty()
+                && mark.alert.is_some()
+                && (plain.contains(": error:")
+                    || plain.contains(": fatal error:")
+                    || plain.contains("): error "));
+            let floor = if diagnostic || (ranked.failure_evidence && plain.starts_with("E ")) {
+                room.saturating_mul(2) / 3
+            } else if terms.is_empty()
+                && ranked.failure_evidence
+                && plain.contains("::")
+                && plain.contains(" - ")
+            {
+                // A pytest summary includes both a test ID and its operands.
+                // At small budgets keep two intact instead of three names.
+                room.saturating_sub(3) / 2
+            } else {
+                16
+            };
+            cap = cap.min(floor.max(target));
         }
-        let mut text = format!("{prefix}{plain}\n");
-        let oversized = plain.chars().count() > cap.saturating_mul(8) || count(&text) > cap;
+        if mark.footer && spent > 0 && ranked.failure_evidence {
+            let left = room.saturating_sub(spent);
+            if left >= 14 && left < cap {
+                cap = left.saturating_sub(4);
+            }
+        }
+        let long = plain.chars().count() > cap.saturating_mul(8);
+        let mut text = if long {
+            String::new()
+        } else {
+            format!("{prefix}{plain}\n")
+        };
+        let oversized = long || crate::tokens::exceeds(&text, cap);
         if oversized {
             let pivot = if let Some(other) = row.mate
                 && terms.is_empty()
@@ -159,7 +223,10 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
         spent += cost;
         let body = &text[prefix.len()..];
         let hit = mark.hit.is_some() && (!oversized || query_offset(body, terms).is_some());
-        let alert = mark.alert.is_some() && (!oversized || critical(body).is_some());
+        let alert = mark.alert.is_some()
+            && (!oversized
+                || critical(body).is_some()
+                || crate::evidence::extra_failure(body).is_some());
         items.push(Item {
             index: i,
             text,
@@ -189,6 +256,20 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
 
 pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String> {
     ensure!(limit >= MIN, "--budget must be at least {MIN}");
+    if opts.first == 1
+        && opts.structured
+        && opts.terms.is_empty()
+        && opts.old.is_none()
+        && !opts.missing
+        && opts.note.is_empty()
+        && opts.outline.is_none()
+        && opts.spans.is_none()
+        && s.starts_with("diff --git ")
+        && let Some(view) = crate::patch::preview(s, id, limit)
+    {
+        ensure!(count(&view) <= limit, "Budget exceeded");
+        return Ok(view);
+    }
     let mut scope = String::new();
     let mut pointers = false;
     let rows = if let Some((old_id, before)) = opts.old {
@@ -203,13 +284,31 @@ pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String>
             .collect()
     } else if let Some(ranges) = opts.spans {
         scope = "definition excerpt".into();
-        let data = lines(s);
         let mut rows = Vec::new();
-        let mut last = 0;
-        for &(a, b) in ranges {
-            let start = last.max(a - 1);
-            rows.extend((start..b).map(|i| Row::new((i + 1).to_string(), data[i])));
-            last = last.max(b);
+        if let Some(clips) = opts.fragments {
+            ensure!(ranges.len() == clips.len(), "Invalid selection ranges");
+            for (&(a, _), &(i, j)) in ranges.iter().zip(clips) {
+                let body = s
+                    .get(i..j)
+                    .ok_or_else(|| anyhow::anyhow!("Invalid selection bounds"))?;
+                rows.extend(
+                    body.split_inclusive('\n')
+                        .enumerate()
+                        .map(|(k, line)| Row::new((a + k).to_string(), line)),
+                );
+            }
+        } else {
+            let data = lines(s);
+            let mut last = 0;
+            for &(a, b) in ranges {
+                ensure!(
+                    a >= 1 && a <= b && b <= data.len(),
+                    "Invalid selection ranges"
+                );
+                let start = last.max(a - 1);
+                rows.extend((start..b).map(|i| Row::new((i + 1).to_string(), data[i])));
+                last = last.max(b);
+            }
         }
         rows
     } else {
@@ -248,4 +347,40 @@ pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String>
     }
     ensure!(count(&result) <= limit, "Budget exceeded");
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipped_windows_stay_on_original_boundaries() {
+        for s in [
+            "a text log ",
+            "🤖ёжcafe\u{301}日。",
+            "\x1b[38:5:27m🔔test\x1b[m ",
+        ] {
+            let raw = s.repeat(140);
+            let n = raw.chars().count();
+            for pivot in [0, 1, n / 2, n - 2, n - 1, n, usize::MAX] {
+                for cap in [0, 1, 3, 7, 9, 16, 41, 125, 8192] {
+                    let sample = fragment(&raw, pivot, cap);
+                    assert!(count(&sample) <= cap);
+                    crate::input::validate(&sample).unwrap();
+                    let inner = sample.trim_matches('…');
+                    assert!(raw.contains(inner));
+                    if cap >= 41 {
+                        assert!(!inner.is_empty())
+                    }
+                }
+            }
+        }
+        let colored = "a\x1b[35m文b\x1b[m";
+        for (a, _) in colored.char_indices() {
+            for (b, _) in colored.char_indices().filter(|(i, _)| *i >= a) {
+                let piece = crate::input::intact(colored, a, b);
+                assert!(colored[a..b].contains(piece));
+                crate::input::validate(piece).unwrap();
+            }
+        }
+    }
 }

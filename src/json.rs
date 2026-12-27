@@ -156,6 +156,29 @@ fn parse(s: &str) -> Option<Value<'_>> {
     p.s.is_empty().then_some(obj)
 }
 
+/// Separate structural punctuation for credential checks. Only accept a
+/// complete unambiguous JSON document. Never change a byte inside a string.
+/// In particular, preserve escapes, URL credentials and number spellings.
+pub(crate) fn spaced_for_checks(s: &str) -> Option<String> {
+    if !s.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    parse(s)?;
+    let (mut quoted, mut escape) = (false, false);
+    let mut spaced = String::with_capacity(s.len());
+    for c in s.chars() {
+        spaced.push(c);
+        match c {
+            _ if escape => escape = false,
+            '\\' if quoted => escape = true,
+            '"' => quoted = !quoted,
+            ',' | ':' if !quoted => spaced.push(' '),
+            _ => {}
+        }
+    }
+    Some(spaced)
+}
+
 impl Value<'_> {
     fn emit(&self, out: &mut String, empty_at: Option<&[&str]>) {
         if empty_at == Some(&[]) {

@@ -2,6 +2,7 @@
 //! records are shown. They never substitute text from another record.
 use crate::{
     Row,
+    input::strip_ansi,
     text::{critical, fold_case, numbers, query_offset, severe as hard},
 };
 use regex::Regex;
@@ -16,14 +17,6 @@ macro_rules! re {
     }};
 }
 
-fn strip_ansi(s: &str) -> Cow<'_, str> {
-    if s.contains('\x1b') {
-        re!(r"\x1b\[[0-9;]*m").replace_all(s, "")
-    } else {
-        Cow::Borrowed(s)
-    }
-}
-
 const OUTCOME: &str = concat!(
     r"(?i)^(?:",
     r"=*\s*\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)\b.*\bin [0-9.]+s.*",
@@ -34,6 +27,25 @@ const OUTCOME: &str = concat!(
     r"|found \d+ errors?\b.*|all checks passed!?",
     r"|(?:process )?(?:exited with code|finished with exit code) -?\d+)$"
 );
+
+// Full Unicode regexes are expensive to initialize in a one-shot CLI.
+// Only skip one if a required literal is absent. Leave the Unicode case to
+// the regex, including digits and non-ASCII case folds.
+fn possible_outcome(text: &str) -> bool {
+    if !text.contains(' ') {
+        return false;
+    }
+    if !text.is_ascii() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("test ")
+        || lower.starts_with("tests")
+        || lower.starts_with("found ")
+        || lower.starts_with("all ")
+        || lower.contains(" code ")
+        || lower.contains("in ")
+}
 
 pub fn summaries(rows: &[Row]) -> Vec<usize> {
     let mut found = Vec::new();
@@ -55,7 +67,9 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
         }
         if text.starts_with("OK") && re!(r"^OK(?: \(.+\))?$").is_match(text) {
             ok = Some(i);
-        } else if matches!(first, 'R' | 'r')
+        } else if text
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Ran "))
             && re!(r"(?i)^Ran \d+ tests? in [0-9.]+s$").is_match(text)
         {
             if let Some(pos) = ok
@@ -64,7 +78,7 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
                 found.push(pos);
             }
             found.push(i);
-        } else if text.contains(' ') && re!(OUTCOME).is_match(text) {
+        } else if possible_outcome(text) && re!(OUTCOME).is_match(text) {
             found.push(i);
         }
         if found.len() >= 3 {
@@ -92,8 +106,23 @@ fn diagnostic(row: &Row) -> Option<(usize, bool)> {
     } else {
         Cow::Borrowed(line)
     };
-    if let Some(pos) = critical(&scan) {
-        return Some(hard(&scan).map_or((pos, false), |j| (j, true)));
+    if let Some(first) = critical(&scan) {
+        let cleaned = if pointer {
+            Cow::Borrowed(scan.as_ref())
+        } else {
+            crate::evidence::without_empty_counts(&scan)
+        };
+        let alert = if matches!(cleaned, Cow::Borrowed(_)) {
+            Some(first)
+        } else {
+            critical(&cleaned)
+        };
+        if let Some(pos) = alert {
+            return Some(hard(&cleaned).map_or((pos, false), |j| (j, true)));
+        }
+    }
+    if !pointer && let Some(pos) = crate::evidence::extra_failure(&scan) {
+        return Some((pos, true));
     }
     if pointer
         && !matches!(line, "null" | "false" | "0" | "\"\"" | "[]" | "{}")
@@ -105,7 +134,7 @@ fn diagnostic(row: &Row) -> Option<(usize, bool)> {
 }
 
 // Endpoints then breadth-first midpoints. Render in original order later.
-fn spread(items: &[usize]) -> Vec<usize> {
+pub(super) fn spread(items: &[usize]) -> Vec<usize> {
     if items.len() < 3 {
         return items.to_vec();
     }
@@ -127,7 +156,34 @@ fn spread(items: &[usize]) -> Vec<usize> {
 }
 
 fn mask(s: &str) -> String {
-    re!(r"[0-9]+").replace_all(&fold_case(s), "#").into_owned()
+    let mut out = String::with_capacity(s.len());
+    let mut number = false;
+    if s.is_ascii() {
+        for b in s.bytes() {
+            if b.is_ascii_digit() {
+                if !number {
+                    out.push('#');
+                }
+                number = true;
+            } else {
+                out.push(char::from(b.to_ascii_lowercase()));
+                number = false;
+            }
+        }
+    } else {
+        for c in fold_case(s).chars() {
+            if c.is_ascii_digit() {
+                if !number {
+                    out.push('#');
+                }
+                number = true;
+            } else {
+                out.push(c);
+                number = false;
+            }
+        }
+    }
+    out
 }
 
 fn unusual(rows: &[Row]) -> Vec<usize> {
@@ -188,9 +244,15 @@ fn rare_rows(rows: &[Row]) -> Vec<usize> {
     let shapes: Vec<_> = rows
         .iter()
         .map(|r| {
-            mask(&r.text.chars().take(120).collect::<String>())
-                .trim()
-                .to_owned()
+            let text = r.text.as_ref();
+            let prefix = if text.len() <= 120 {
+                text
+            } else if text.is_ascii() {
+                &text[..120]
+            } else {
+                &text[..text.char_indices().nth(120).map_or(text.len(), |x| x.0)]
+            };
+            mask(prefix.trim())
         })
         .collect();
     let mut freqs = HashMap::new();
@@ -228,6 +290,7 @@ pub struct Ranking {
     pub marks: Vec<Mark>,
     pub hits: usize,
     pub alerts: usize,
+    pub failure_evidence: bool,
     pub order: Vec<usize>,
 }
 
@@ -305,10 +368,17 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks[i].footer = true;
     }
     let groups = groups.map(|x| spread(&x));
-    let mut queue = Vec::new();
+    let mut queue = if !changed && terms.is_empty() && alerts > 0 {
+        crate::evidence::priorities(rows)
+    } else {
+        Vec::new()
+    };
+    let failure_evidence = !queue.is_empty();
     queue.extend_from_slice(&groups[0]);
     queue.extend_from_slice(&groups[1]);
-    queue.extend(groups[2].first());
+    if queue.is_empty() || !terms.is_empty() {
+        queue.extend(groups[2].first());
+    }
     queue.extend_from_slice(&footers);
     queue.extend_from_slice(&groups[2]);
     if context > 0 {
@@ -379,6 +449,44 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks,
         hits,
         alerts,
+        failure_evidence,
         order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OUTCOME, possible_outcome, summaries};
+    use crate::Row;
+    use regex::Regex;
+
+    #[test]
+    fn fast_summary_gate_keeps_the_supported_formats() {
+        let pattern = Regex::new(OUTCOME).unwrap();
+        for sample in [
+            "=== 4 failed, 23 passed in 1.3s ===",
+            "9 passed in 0.1s",
+            "4 failed, 5 passed\tin 0.31s",
+            "４ passed in 0.1s",
+            "test result: ok. 8 passed; 0 failed; 1 ignored",
+            "Tests run: 27, Failures: 6, Errors: 0",
+            "Test Suites: 4 failed",
+            "Tests: 42 total",
+            "Test Files  2 passed",
+            "Tests 14 skipped",
+            "found 7 errors",
+            "All checks passed!",
+            "exited with code -2",
+            "Process exited with code 0",
+            "finished with exit code 127",
+        ] {
+            for s in [sample.to_owned(), sample.to_ascii_uppercase()] {
+                assert!(pattern.is_match(&s), "{s}");
+                assert!(possible_outcome(&s), "{s}");
+                assert_eq!(summaries(&[Row::new("1".into(), s.as_str())]), [0], "{s}");
+            }
+        }
+        let rows = ["RAN 26 TESTS IN 0.1S", "", "OK"].map(|s| Row::new("1".into(), s));
+        assert_eq!(summaries(&rows), [2, 0]);
     }
 }

@@ -1,8 +1,11 @@
 //! Shared machinery for the ExactFold command-line program.
+pub mod aliases;
+pub mod compact;
 mod index;
 pub mod tokens;
 pub use tokens::count;
 pub mod diff;
+mod edits;
 pub mod input;
 pub mod json;
 pub mod storage;
@@ -34,8 +37,14 @@ impl<'a> Row<'a> {
     }
 }
 pub mod budget;
+mod evidence;
+mod markdown;
+pub mod navigation;
+mod patch;
 pub mod python;
 mod rank;
 pub mod render;
 pub mod repeat;
+#[cfg(feature = "syntax")]
+mod syntax;
 pub mod text;

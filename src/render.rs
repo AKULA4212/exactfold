@@ -2,7 +2,9 @@
 //! correctness for an arbitrary size target. Only -b permits clipping.
 use crate::{
     budget::{self, Options},
-    count, diff, json, python, repeat,
+    compact, count, diff, json,
+    navigation::{Language, Source},
+    repeat,
     storage::Fingerprint,
     text,
 };
@@ -13,6 +15,7 @@ pub struct View<'a> {
     pub mode: &'static str,
     pub text: Cow<'a, str>,
     pub source: usize,
+    ceiling: usize,
     pub shown: usize,
 }
 
@@ -22,12 +25,29 @@ impl<'a> View<'a> {
             return;
         }
         let text = format!("[{kind} · exactfold get {id}]\n{body}");
-        let n = count(&text);
-        if n < self.shown && self.source - n >= 36 && (self.source - n) * 10 >= self.source {
+        let limit = self.ceiling.min(self.shown.saturating_sub(1));
+        if let Some(n) = crate::tokens::within(&text, limit) {
             self.mode = kind;
             self.shown = n;
             self.text = Cow::Owned(text);
         }
+    }
+
+    fn compare(&mut self, s: &str, id: &str, before: &str, old: &str, context: usize) {
+        if let Some(view) = diff::inline(before, s, old) {
+            self.consider(s, id, "inline diff", view);
+        }
+        if let Some(view) = crate::edits::sparse(before, s, old) {
+            self.consider(s, id, "inline edits", view);
+        }
+        if self.comparison() && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
+            return;
+        }
+        self.consider(s, id, "diff", diff::delta(before, s, old, context));
+    }
+
+    fn comparison(&self) -> bool {
+        matches!(self.mode, "diff" | "inline diff" | "inline edits")
     }
 
     pub fn replace(&mut self, mode: &'static str, value: String) {
@@ -35,6 +55,47 @@ impl<'a> View<'a> {
         self.shown = count(&value);
         self.text = Cow::Owned(value);
     }
+}
+
+/// A changed pack item or a snapshot comparison asks for a diff even for
+/// very short files. Try full changes first, then let the pack share space.
+pub fn full_comparison(
+    s: &str,
+    id: &str,
+    before: &str,
+    old: &str,
+    context: usize,
+    cap: usize,
+) -> Option<String> {
+    let mut best = View {
+        mode: "raw",
+        text: Cow::Borrowed(""),
+        source: 0,
+        ceiling: cap,
+        shown: usize::MAX,
+    };
+    best.compare(s, id, before, old, context);
+    best.comparison().then(|| best.text.into_owned())
+}
+
+/// Before dropping edits, try smaller unified-diff context windows.
+/// Keep every hunk and coordinate. This is only used under an explicit cap.
+pub fn tighter_diff(
+    s: &str,
+    id: &str,
+    before: &str,
+    old: &str,
+    context: usize,
+    cap: usize,
+) -> Option<String> {
+    for n in (0..context.min(2)).rev() {
+        let body = diff::delta(before, s, old, n);
+        let view = format!("[diff · exactfold get {id}]\n{body}");
+        if crate::tokens::within(&view, cap).is_some() {
+            return Some(view);
+        }
+    }
+    None
 }
 
 pub fn render<'a>(
@@ -49,6 +110,9 @@ pub fn render<'a>(
         mode: "raw",
         text: Cow::Borrowed(s),
         source: a,
+        ceiling: a
+            .saturating_sub(36.max(a.div_ceil(10)))
+            .min(opts.view_budget.unwrap_or(usize::MAX)),
         shown: a,
     };
     if !opts.terms.is_empty() {
@@ -57,18 +121,15 @@ pub fn render<'a>(
         return best;
     }
     if let Some((old, before)) = opts.old {
-        if let Some(view) = diff::inline(before, s, old) {
-            best.consider(s, id, "inline diff", view);
-        }
-        if best.mode == "inline diff" && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
-            return best;
-        }
-        best.consider(s, id, "diff", diff::delta(before, s, old, 2));
-        if matches!(best.mode, "diff" | "inline diff") {
+        best.compare(s, id, before, old, opts.context);
+        if best.comparison() {
             return best;
         }
     } else if a < 100 {
         return best;
+    }
+    if let Some(paths) = compact::paths(s) {
+        best.consider(s, id, "paths", paths);
     }
     if s.trim_start().starts_with(['[', '{'])
         && json::candidates(s, |mode, v| best.consider(s, id, mode, v))
@@ -84,9 +145,13 @@ pub fn render<'a>(
         if let Some(v) = text::prefixes(&run) {
             best.consider(s, id, "prefix", v);
         }
-        if (matches!(run, Cow::Borrowed(_)) || run.chars().count() * 2 > s.chars().count())
-            && let Some(v) = text::numeric(s)
-        {
+        let allow_table =
+            matches!(run, Cow::Borrowed(_)) || run.chars().count() * 2 > s.chars().count();
+        let (table, series) = compact::number_views(s, allow_table, n >= 6);
+        if let Some(v) = series {
+            best.consider(s, id, "series", v);
+        }
+        if let Some(v) = table {
             best.consider(s, id, "numeric", v);
         }
         if n < 10000 && s.chars().count() < 500000 {
@@ -98,7 +163,96 @@ pub fn render<'a>(
             }
         }
     }
+    if a >= 150
+        && best.shown > a / 2
+        && !s.starts_with("diff --git ")
+        && opts.view_budget.is_none_or(|limit| limit > a / 6)
+        && let Some(body) = crate::aliases::phrases(s)
+    {
+        best.consider(s, id, "aliases", body);
+    }
     best
+}
+
+/// A complete literal selection or a marked preview. The initial command
+/// includes an ID even on a short match. A get caller already has that ID.
+pub fn matches(
+    s: &str,
+    id: &str,
+    opts: Options,
+    receipt: bool,
+) -> Result<(&'static str, String, usize)> {
+    let cap = opts.view_budget.unwrap_or(usize::MAX);
+    if let Some(body) = text::matches_up_to(s, opts.terms, opts.context, cap) {
+        let out = if receipt {
+            format!("[matches · exactfold get {id}]\n{body}")
+        } else {
+            body
+        };
+        if let Some(n) = crate::tokens::within(&out, cap) {
+            return Ok(("matches", out, n));
+        }
+    }
+    let out = budget::preview(s, id, cap, opts)?;
+    let n = count(&out);
+    Ok(("preview", out, n))
+}
+
+/// Apply the same full-view or preview decision for display and dry runs.
+pub fn bounded<'a>(
+    s: &'a str,
+    id: &str,
+    past: &[Vec<Fingerprint>],
+    salt: &[u8],
+    opts: Options,
+) -> Result<View<'a>> {
+    if !opts.terms.is_empty() && opts.old.is_none() && !opts.missing {
+        let (mode, body, shown) = matches(s, id, opts, true)?;
+        return Ok(View {
+            mode,
+            text: Cow::Owned(body),
+            source: count(s),
+            ceiling: shown,
+            shown,
+        });
+    }
+    let mut view = render(s, id, past, salt, &opts);
+    let old = opts.old;
+    let watch = old.is_some() || opts.missing;
+    if !view.comparison()
+        && let Some((old_id, before)) = old
+        && let Some(cap) = opts.view_budget
+        && view.source > cap
+        && let Some(complete) = tighter_diff(s, id, before, old_id, opts.context, cap)
+    {
+        view.replace("diff", complete);
+    }
+    if watch && !view.comparison() {
+        let msg = if let Some((old_id, before)) = old {
+            format!(
+                "[changed vs {old_id}, {} → {} lines; current view, no diff · exactfold get {id}]\n",
+                before.split_inclusive('\n').count(),
+                s.split_inclusive('\n').count()
+            )
+        } else {
+            format!("[no prior baseline; new baseline {id}]\n")
+        };
+        view.replace(view.mode, msg + &view.text);
+    }
+    // A short template for the new version is still not a comparison.
+    // Within a budget, keep old/new evidence when the full diff did not fit.
+    if let Some(limit) = opts.view_budget
+        && (view.shown > limit || old.is_some() && view.source > limit && !view.comparison())
+    {
+        view.replace("preview", budget::preview(s, id, limit, opts)?);
+    }
+    Ok(view)
+}
+
+/// Use a file-aware Git preview only when the caller supplied an exact
+/// section boundary in a fully recognized patch.
+pub fn patch_section(s: &str, id: &str, limit: usize, first: usize, last: usize) -> Option<String> {
+    crate::patch::selected(s, id, limit, &[(first, last)])
 }
 
 pub fn json_selection(
@@ -132,42 +286,74 @@ pub fn json_selection(
     Ok(("JSON selection", display))
 }
 
-pub fn python_selection(
-    s: &str,
-    id: &str,
-    names: &[String],
-    related: bool,
-    budget: Option<usize>,
-) -> Result<(&'static str, String)> {
-    let data = python::source(s, names, related)?;
-    let mode = if names.is_empty() {
-        "python outline"
-    } else {
-        "python subset"
-    };
-    let complete = format!("[{mode} · exactfold get {id}]\n{}{}", data.body, data.hints);
-    let Some(limit) = budget.filter(|&b| count(&complete) > b) else {
-        return Ok((mode, complete));
-    };
-    let mut note = String::new();
-    if !data.hints.is_empty() {
-        let core = format!(
-            "[{mode} · hints omitted · exactfold get {id}]\n{}",
-            data.body
+/// Apply the same complete/preview rules to every language and to packs.
+/// The source is parsed once even if a pack needs a smaller final allocation.
+pub struct Selection {
+    pub lang: Language,
+    pub data: Source,
+    pub outline: bool,
+}
+impl Selection {
+    pub fn parse(lang: Language, s: &str, names: &[String], related: bool) -> Result<Self> {
+        Ok(Self {
+            lang,
+            data: lang.source(s, names, related)?,
+            outline: names.is_empty(),
+        })
+    }
+
+    pub fn render(
+        &self,
+        s: &str,
+        id: &str,
+        budget: Option<usize>,
+    ) -> Result<(&'static str, String)> {
+        let mode = match (self.lang, self.outline) {
+            (Language::Python, true) => "python outline",
+            (Language::Python, false) => "python subset",
+            (Language::Diff, true) => "diff outline",
+            (Language::Diff, false) => "diff subset",
+            (Language::Markdown, true) => "markdown outline",
+            (Language::Markdown, false) => "markdown subset",
+            (_, true) => "code outline",
+            (_, false) => "code subset",
+        };
+        let kind = if self.outline { "outline" } else { "subset" };
+        let title = format!("{} {kind}", self.lang.as_str());
+        let data = &self.data;
+        let complete = format!(
+            "[{title} · exactfold get {id}]\n{}{}",
+            data.body, data.hints
         );
-        if count(&core) <= limit {
-            return Ok((mode, core));
+        let Some(limit) = budget.filter(|&b| count(&complete) > b) else {
+            return Ok((mode, complete));
+        };
+        if self.lang == Language::Diff && !self.outline {
+            let view = crate::patch::selected(s, id, limit, &data.spans)
+                .ok_or_else(||anyhow::anyhow!("Cannot fit a selected file and edit. Raise the budget or use get ID FIRST:LAST."))?;
+            return Ok(("preview", view));
         }
-        note.push_str(" · hints omitted");
+        let mut note = String::new();
+        if !data.hints.is_empty() {
+            let core = format!(
+                "[{title} · hints omitted · exactfold get {id}]\n{}",
+                data.body
+            );
+            if count(&core) <= limit {
+                return Ok((mode, core));
+            }
+            note.push_str(" · hints omitted");
+        }
+        if data.missing > 0 {
+            note.push_str(&format!(" · {} missing", data.missing));
+        }
+        let opts = Options {
+            note: &note,
+            outline: self.outline.then_some(&data.body),
+            spans: (!self.outline).then_some(&data.spans),
+            fragments: (!data.fragments.is_empty()).then_some(&data.fragments),
+            ..Default::default()
+        };
+        Ok(("preview", budget::preview(s, id, limit, opts)?))
     }
-    if data.missing > 0 {
-        note.push_str(&format!(" · {} missing", data.missing));
-    }
-    let opts = Options {
-        note: &note,
-        outline: names.is_empty().then_some(&data.body),
-        spans: (!names.is_empty()).then_some(&data.spans),
-        ..Default::default()
-    };
-    Ok(("preview", budget::preview(s, id, limit, opts)?))
 }

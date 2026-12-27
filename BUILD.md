@@ -1,51 +1,84 @@
-# Building ExactFold 0.3.0
+# Building ExactFold 0.4.0
 
-## Everyday Linux build
+## Local Linux build
 
-Use a recent stable Rust toolchain and a C compiler for bundled SQLite. The repository pins dependency versions with `Cargo.lock`. The first build fetches Cargo dependencies. The executable never downloads a tokenizer or starts a service.
+Use a current stable Rust toolchain, a C compiler and a linker. The first build fetches the dependencies pinned in `Cargo.lock`. At runtime the binary needs neither network access nor an external vocabulary. These commands use Cargo's default target directory.
 
 ```bash
-cargo build --release --locked
-cargo test --release --locked
+cargo build --locked --release
+cargo test --locked --release
 target/release/exactfold --version
 printf 'Hello, world!' | target/release/exactfold --count
+target/release/exactfold doctor
 ```
 
-The expected outputs are `0.3.0` and `4`. The normal Cargo build uses your host target. The prebuilt Linux x86-64 release uses musl and static linking.
+The first two CLI outputs are `0.4.0` and `4`. The diagnostic checks the snapshot store in a private runtime directory. The regular build uses the host C library.
 
-## What runs where
+To omit Tree-sitter and the extra language grammars, add `--no-default-features` to both Cargo commands. Python definitions, Markdown headings, Git patches, JSON, snapshots, comparisons and reports remain available. The released builds include the grammars.
 
-* `build.rs` obtains ordinary o200k_base token bytes from the pinned tokenizer dependency. A SHA-256 check covers the ordered length-prefixed vocabulary, 199,998 entries. The build emits a lookup table and byte pool in Cargo's output directory.
-* `src/tokens.rs` implements ordinary-text token counting for this vocabulary, using Unicode categories, byte-pair merges and a bounded per-call cache. It treats special-token spellings as ordinary text. No API credentials, model requests or runtime model files are involved.
-* `src/input.rs` checks size and content before storage. This check is a heuristic. Avoid passing secrets.
-* `src/render.rs` chooses the shortest eligible representation. `src/diff.rs`, `src/text.rs`, `src/json.rs` and `src/repeat.rs` implement the transformations. `src/python.rs` uses the Ruff parser, never an interpreter.
-* `src/budget.rs` and `src/rank.rs` implement opt-in partial previews. `src/storage.rs` uses the same SQLite tables, zlib streams, session names and content IDs as 0.2.1.
-* The Python implementation is retained as a development reference. The release executable contains no Python interpreter or Python subprocess fallback.
+## Inside the executable
 
-## Linux x86-64 release build
+- `build.rs` checks the pinned `o200k_base` vocabulary and creates a read-only lookup table. `src/tokens.rs` implements the text scanner and byte-pair merges. Special token spellings are ordinary text.
+- `src/input.rs` screens text before storing it. The checks are heuristic. Keep sensitive data out.
+- `src/render.rs` compares the eligible representations including their headers. `src/budget.rs` limits partial previews. `src/rank.rs` and `src/evidence.rs` choose original lines. `src/patch.rs` keeps patch and file coordinates separate.
+- Python uses the Ruff parser, Markdown uses pulldown-cmark and the optional grammars use Tree-sitter. Source navigation never executes project code.
+- `src/storage.rs` uses bundled SQLite and compressed snapshots. `src/runner.rs` runs one explicit child command. `src/replay.rs` computes independent totals without using a snapshot database.
+- `src/report.html` is compiled into the binary. The generated page embeds only the aggregate JSON produced by `cost`. Editing the HTML template requires rebuilding the executable.
+- The [MCP reader](MCP.md) uses Linux `openat2` and procfs to limit reads to one chosen root. It does not expose the runner.
 
-The reference build used Rust 1.100.1, GCC 16.2.1 and x86-64 musl headers from Arch Linux's `musl` 1.2.6 package. Rust supplies its target's self-contained libraries and linker. The build did not enable CPU-specific instruction set extensions beyond the generic target. The paths in these commands assume a checkout and toolchain directories without whitespace. Adjust `MUSL_INCLUDE` to your header directory.
+## Static release builds
+
+The reference host was x86-64 Linux. Both targets use the standard libraries and linker provided by Rust 1.100.1. The x86-64 build used GCC 16.2.1 with musl headers. The ARM64 build used Clang 23.1.4, LLVM ar and the Linux headers shipped with Zig 0.17.1. The paths in these commands assume directories without whitespace. Adjust the two include paths for your machine.
 
 ```bash
-rustup target add x86_64-unknown-linux-musl
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 export MUSL_INCLUDE=/usr/lib/musl/include
+export ZHEAD=/usr/lib/zig/libc/include
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export CARGO_TARGET_DIR="$PWD/target"
-export SOURCE_DATE_EPOCH=1797768000
+export CARGO_INCREMENTAL=0
+export CARGO_BUILD_JOBS=2
+export SOURCE_DATE_EPOCH=1798326000
+export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$RUSTUP_HOME=/rustup --remap-path-prefix=$CARGO_TARGET_DIR=/target --remap-path-prefix=$PWD=/source"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 export CC_x86_64_unknown_linux_musl=gcc
 export CFLAGS_x86_64_unknown_linux_musl="-nostdinc -isystem $MUSL_INCLUDE -isystem $(gcc -print-file-name=include) -march=x86-64 -mtune=generic -ffile-prefix-map=$CARGO_HOME=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/target"
-export RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$RUSTUP_HOME=/rustup --remap-path-prefix=$CARGO_TARGET_DIR=/target --remap-path-prefix=$PWD=/source"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CC_aarch64_unknown_linux_musl=clang
+export AR_aarch64_unknown_linux_musl=llvm-ar
+export CFLAGS_aarch64_unknown_linux_musl="--target=aarch64-linux-musl -nostdinc -isystem $ZHEAD/aarch64-linux-musl -isystem $ZHEAD/generic-musl -isystem $ZHEAD/aarch64-linux-any -isystem $ZHEAD/any-linux-any -isystem $(clang -print-resource-dir)/include -march=armv8-a -fno-ident -ffile-prefix-map=$CARGO_HOME=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/target -ffile-prefix-map=$ZHEAD=/sysroot"
 cargo build --locked --release --target x86_64-unknown-linux-musl
-cargo test --locked --release --target x86_64-unknown-linux-musl
-sha256sum target/x86_64-unknown-linux-musl/release/exactfold
+cargo build --locked --release --target aarch64-unknown-linux-musl
+amd="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/exactfold"
+arm="$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release/exactfold"
+sha256sum "$amd" "$arm"
 ```
 
-Two clean builds in different directories with the same toolchain produced the same executable. Its SHA-256 is `8293a7305f9ecd3ddc57129f3e36b8c182a1ee50a2ee5ab944e5f76a87a550a3`. Different compilers, system headers or build flags can change it. The release asset `SHA256SUMS` verifies the compressed archive.
+Two builds of each executable, including one in a fresh source and target directory, produced identical bytes on the reference host. Different compiler versions, headers and flags can change the result. These hashes are for the uncompressed executables. Use the separate release `SHA256SUMS` to check downloads.
 
-## Verification and notices
+| Target | Executable SHA-256 |
+|---|---|
+| x86_64 | `9ed46c71f7d794d93e4ac937f8d61072aadb0a82370c4efe46672a4a4e019927` |
+| aarch64 | `edf9cda23fce6c16e322227210b8e344f94c35c294d866f5990f913c53a6ab98` |
 
-`cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` are the formatting and lint checks. [BENCHMARKS.md](BENCHMARKS.md) covers parity with 0.2.1 and local replays.
+## Checks and packaging
 
-[THIRD_PARTY.txt](THIRD_PARTY.txt) includes third-party notices for the dependency set, the embedded vocabulary and musl. The release archive also includes the Rust distribution's `COPYRIGHT-library.html` as `RUST-COPYRIGHT.html`. The archive's executable is the only file needed at runtime.
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked --target x86_64-unknown-linux-musl
+cargo test --locked --no-default-features
+python3 benchmarks/architectures.py "$amd" "$arm" --qemu /path/to/qemu-aarch64-static
+```
+
+For the optional ARM library checks on an x86-64 host, set `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER` to the absolute path of `qemu-aarch64-static`. Run `cargo test --release --locked --target aarch64-unknown-linux-musl --lib --test evidence --test core --test aliases --test compact`. See [measurements](BENCHMARKS.md) for what the checks cover.
+
+```bash
+bash dist.sh "$amd" "$arm" /path/to/RUST-COPYRIGHT.html dist-0.4.0
+python3 tests/release.py dist-0.4.0/exactfold-0.4.0-linux-x86_64.tar.gz
+```
+
+Use verified local builds. `dist.sh` checks the target headers with `readelf` and runs the native executable to generate the interactive demo. Supply the Rust standard-library copyright notices for the same toolchain as the third argument and a **new** output directory. The released copy appears as `RUST-COPYRIGHT.html`. [THIRD_PARTY.txt](THIRD_PARTY.txt) covers the other bundled notices.
+
+The packaging script uses Bash, GNU coreutils, GNU tar and gzip. Archive metadata is normalized. The installer uses `flock` from util-linux. The native installer checks need Python with the `tarfile` data extraction filter. They use isolated homes, intentionally damage test copies, and exercise reinstall and rollback without changing the real launcher.

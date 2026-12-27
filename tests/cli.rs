@@ -1,76 +1,13 @@
 //! Public CLI, private file permissions and v1 snapshot compatibility.
+pub mod support;
 use exactfold::{count, storage::digest};
-use rusqlite::Connection;
 use serde_json::Value;
 use std::{
-    fs::{self, DirBuilder},
-    io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    process::Command,
 };
-
-struct Sandbox(PathBuf);
-impl Sandbox {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "exactfold-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        DirBuilder::new().mode(0o700).create(&path).unwrap();
-        Self(path)
-    }
-    fn file(&self) -> PathBuf {
-        self.0.join("exactfold-v1/views.sqlite")
-    }
-    fn sql(&self) -> Connection {
-        Connection::open(self.file()).unwrap()
-    }
-    fn call(&self, ns: &str, args: &[&str], input: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_exactfold"))
-            .env_clear()
-            .env("CODEX_THREAD_ID", ns)
-            .env("XDG_RUNTIME_DIR", &self.0)
-            .current_dir(&self.0)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if !input.is_empty() {
-            child.stdin.take().unwrap().write_all(input).unwrap();
-        }
-        child.wait_with_output().unwrap()
-    }
-    fn ok(&self, args: &[&str], s: &str) -> String {
-        let p = self.call("test", args, s.as_bytes());
-        assert!(
-            p.status.success(),
-            "{:?}: {}",
-            args,
-            String::from_utf8_lossy(&p.stderr)
-        );
-        assert!(p.stderr.is_empty());
-        String::from_utf8(p.stdout).unwrap()
-    }
-    fn bad(&self, args: &[&str], s: &[u8]) {
-        let p = self.call("test", args, s);
-        assert!(p.stdout.is_empty());
-        assert_eq!(p.status.code(), Some(2), "{args:?}");
-    }
-    fn ledger(&self) -> Value {
-        serde_json::from_str(&self.ok(&["stats", "--json"], "")).unwrap()
-    }
-}
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use support::Sandbox;
 
 #[test]
 fn no_python_cache_or_runtime_needed_for_count() {
@@ -357,4 +294,319 @@ fn aggregate_snapshot_limit() {
     tmp.ok(&["--baseline", "current"], "current row");
     assert_eq!(n(), 2);
     assert_eq!(tmp.ok(&["get", &digest("current row")], ""), "current row");
+}
+
+#[test]
+fn command_status_stderr_and_raw_recovery() {
+    let tmp = Sandbox::new();
+    let result = tmp.call(
+        "test",
+        &[
+            "run",
+            "-q",
+            "never",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'start\\n'; printf 'fatal: bad format\\n' >&2; printf 'last'; exit 42",
+        ],
+        b"",
+    );
+    assert_eq!(result.status.code(), Some(42));
+    assert!(result.stderr.is_empty());
+    let body = "start\nfatal: bad format\nlast";
+    let id = digest(body);
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!("[exit 42 · exactfold get {id}]\n{body}")
+    );
+    assert_eq!(tmp.ok(&["get", &id], ""), body);
+    let status = tmp.call(
+        "test",
+        &["run", "--", "/bin/sh", "-c", "kill -TERM $$"],
+        b"",
+    );
+    assert_eq!(status.status.code(), Some(143));
+    assert_eq!(status.stdout, b"[signal 15 \xc2\xb7 no output]\n");
+    let status = tmp.call("test", &["run", "--", "/bin/sh", "-c", "exit 5"], b"");
+    assert_eq!(status.status.code(), Some(5));
+    assert!(String::from_utf8(status.stdout).unwrap().contains("exit 5"));
+}
+
+#[test]
+fn delta_advances_only_after_success_and_never_reruns() {
+    let tmp = Sandbox::new();
+    let run = [
+        "run",
+        "--delta",
+        "--",
+        "/bin/sh",
+        "-c",
+        "printf x >> times; cat output; test ! -f broken",
+    ];
+    let file = tmp.0.join("output");
+    let sentinel = tmp.0.join("broken");
+    let a = (1..=250)
+        .map(|i| format!("worker {i} idle\n"))
+        .collect::<String>();
+    let b = a.replace("worker 87 idle", "worker 87 ready");
+    fs::write(&file, &a).unwrap();
+    let first = tmp.ok(&run, "");
+    assert!(first.contains("no prior baseline") && first.contains(&digest(&a)));
+    fs::write(&sentinel, "").unwrap();
+    fs::write(&file, "incomplete").unwrap();
+    let failed = tmp.call("test", &run, b"");
+    assert_eq!(failed.status.code(), Some(1));
+    let out = String::from_utf8(failed.stdout).unwrap();
+    assert!(out.contains("exit 1") && out.contains("incomplete"));
+    fs::remove_file(sentinel).unwrap();
+    fs::write(&file, &b).unwrap();
+    let diff = tmp.ok(&run, "");
+    assert!(diff.contains(&digest(&a)) && diff.contains(&digest(&b)));
+    assert!(diff.contains("-worker 87 idle\n+worker 87 ready"));
+    assert!(tmp.ok(&run, "").contains("unchanged"));
+    assert_eq!(fs::read(tmp.0.join("times")).unwrap(), b"xxxx");
+    assert_eq!(tmp.ok(&["get", &digest("incomplete")], ""), "incomplete");
+}
+
+#[test]
+fn failed_labeled_runs_do_not_overwrite_the_checkpoint() {
+    let tmp = Sandbox::new();
+    let initial = "last known good\n".repeat(90);
+    tmp.ok(
+        &["run", "--baseline", "reference", "--", "/bin/cat"],
+        &initial,
+    );
+    for mode in ["--baseline", "-k"] {
+        let p = tmp.call(
+            "test",
+            &[
+                "run",
+                mode,
+                "reference",
+                "--",
+                "/bin/sh",
+                "-c",
+                "printf 'new output'; exit 2",
+            ],
+            b"",
+        );
+        assert_eq!(p.status.code(), Some(2));
+        assert!(p.stdout.ends_with(b"new output"));
+        assert!(tmp.ok(&["-k", "reference"], &initial).contains("unchanged"));
+    }
+}
+
+#[test]
+fn child_arguments_stdin_mask_and_distinct_watch_keys() {
+    let tmp = Sandbox::new();
+    let literal = "a b; echo unsafe $(touch forbidden) * $PATH";
+    let result = tmp.ok(
+        &[
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"$1\"",
+            "sh",
+            literal,
+        ],
+        "",
+    );
+    assert_eq!(result, literal);
+    assert!(!tmp.0.join("forbidden").exists());
+    assert_eq!(
+        tmp.ok(&["run", "--", "/bin/cat"], "input without LF"),
+        "input without LF"
+    );
+    for (a, b) in [("ab", "c"), ("a", "bc")] {
+        let args = [
+            "run",
+            "--delta",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s%s' \"$1\" \"$2\"",
+            "sh",
+            a,
+            b,
+        ];
+        assert!(tmp.ok(&args, "").contains("no prior baseline"));
+        assert!(tmp.ok(&args, "").contains("unchanged"));
+    }
+    let mask = tmp.ok(&["run", "--", "/bin/sh", "-c", "umask"], "");
+    let direct = Command::new("/bin/sh")
+        .env_clear()
+        .args(["-c", "umask"])
+        .output()
+        .unwrap();
+    assert_eq!(mask.as_bytes(), direct.stdout);
+    assert_eq!(fs::metadata(tmp.file()).unwrap().mode() & 0o077, 0);
+}
+
+#[test]
+fn command_rejections_happen_before_start_and_do_not_leak_data() {
+    let tmp = Sandbox::new();
+    for flags in [
+        vec!["run", "-b", "79", "--", "/bin/sh", "-c", "touch started"],
+        vec![
+            "run",
+            "--delta",
+            "-k",
+            "label",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch started",
+        ],
+        vec!["run", "/bin/sh", "-c", "touch started"],
+        vec![
+            "run",
+            "--against",
+            "bad",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch started",
+        ],
+        vec![
+            "run",
+            "--against",
+            "0123456789abcdef",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch started",
+        ],
+    ] {
+        let p = tmp.call("test", &flags, b"");
+        assert!(!p.status.success());
+        assert!(!tmp.0.join("started").exists());
+    }
+    let p = tmp.call(
+        "test",
+        &["run", "--", "/invalid/exactfold-missing-executable"],
+        b"",
+    );
+    assert_eq!(p.status.code(), Some(127));
+    let p = tmp.call(
+        "test",
+        &[
+            "run",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'password=sentinel'; exit 19",
+        ],
+        b"",
+    );
+    assert_eq!(p.status.code(), Some(19));
+    assert!(p.stdout.is_empty());
+    let msg = String::from_utf8(p.stderr).unwrap();
+    assert!(msg.contains("credential") && msg.contains("exit 19") && !msg.contains("sentinel"));
+    let p = tmp.call("test", &["run", "--", "/bin/cat"], b"binary\0payload");
+    assert_eq!(p.status.code(), Some(125));
+    assert!(p.stdout.is_empty());
+    let n: i64 = tmp
+        .sql()
+        .query_row("SELECT count(*) FROM cache", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn bounded_failure_never_hides_exit_and_oversize_never_commits() {
+    let tmp = Sandbox::new();
+    let input = "waiting\n".repeat(250) + "connection refused\n";
+    for cap in [80, 140, 400] {
+        let result = tmp.call(
+            "test",
+            &[
+                "run",
+                "-b",
+                &cap.to_string(),
+                "--",
+                "/bin/sh",
+                "-c",
+                "cat; echo ERROR missing-library >&2; exit 6",
+            ],
+            input.as_bytes(),
+        );
+        assert_eq!(result.status.code(), Some(6));
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            count(&out) <= cap && out.contains("exit 6") && out.contains("ERROR missing-library")
+        );
+        let raw = input.clone() + "ERROR missing-library\n";
+        let id = digest(&raw);
+        assert!(out.contains(&id));
+        assert_eq!(tmp.ok(&["get", &id], ""), raw);
+    }
+    let initial = "approved\n";
+    tmp.ok(&["--baseline", "key"], initial);
+    let data = b"abcdef\n".repeat(900000);
+    let result = tmp.call(
+        "test",
+        &[
+            "run",
+            "-k",
+            "key",
+            "--",
+            "/bin/sh",
+            "-c",
+            "cat && touch drained",
+        ],
+        &data,
+    );
+    assert_eq!(result.status.code(), Some(125));
+    assert!(tmp.0.join("drained").exists());
+    assert!(result.stdout.is_empty());
+    assert!(tmp.ok(&["-k", "key"], initial).contains("unchanged"));
+}
+
+#[test]
+fn short_new_template_cannot_replace_bounded_change_evidence() {
+    let dir = Sandbox::new();
+    let before = (0..500)
+        .map(|i| format!("row {i} status normal\n"))
+        .collect::<String>();
+    let after = before
+        .replace("row 201 status normal", "row 201 status ERROR")
+        .replace("normal", "healthy");
+    dir.ok(&["--baseline", "data"], &before);
+    let view = dir.ok(&["-b", "120", "-k", "data"], &after);
+    assert!(count(&view) <= 120);
+    assert!(
+        view.contains("+202|row 201 status ERROR") && view.contains("-202|row 201 status normal")
+    );
+    assert_eq!(dir.ok(&["get", "@data"], ""), after);
+}
+
+#[test]
+fn unchanged_requires_real_bytes_and_budget_ignores_forged_accounting() {
+    let dir = Sandbox::new();
+    let text = "line 1: the disk is mounted\n".repeat(160);
+    let id = exactfold::storage::digest(&text);
+    dir.ok(&["--baseline", "same"], &text);
+    dir.sql()
+        .execute("UPDATE token_counts SET source=1", [])
+        .unwrap();
+    let excerpt = dir.ok(&["get", &id, "-b", "90"], "");
+    assert!(excerpt.contains("preview") && exactfold::count(&excerpt) <= 90);
+    dir.ok(&["save"], "another string\n");
+    dir.sql()
+        .execute(
+            "UPDATE cache SET raw=(SELECT raw FROM cache WHERE id<>?1 LIMIT 1) WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    dir.bad(&["-k", "same"], text.as_bytes());
+    dir.bad(&["--against", &id], text.as_bytes());
+    dir.sql()
+        .execute("DELETE FROM cache WHERE id=?", [&id])
+        .unwrap();
+    dir.bad(&["--against", &id], text.as_bytes());
+    let rebuilt = dir.ok(&["-k", "same"], &text);
+    assert!(rebuilt.contains("no prior baseline"));
+    assert_eq!(dir.ok(&["get", &id], ""), text);
 }
