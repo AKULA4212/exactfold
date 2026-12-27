@@ -206,9 +206,13 @@ pub(super) fn run() -> Result<String> {
         "pack/query"
     };
     let shown = count(&output);
+    let saved = sources
+        .into_iter()
+        .map(|src| exactfold::storage::Encoded::new(&src.id, &src.text, src.original, src.lang))
+        .collect::<Result<Vec<_>>>()?;
     with_store(|db, _| {
-        for src in &sources {
-            db.save_as(&src.id, &src.text, src.original, src.lang)?;
+        for item in &saved {
+            db.persist(item)?;
         }
         db.record(mode, source, shown)?;
         Ok(output)

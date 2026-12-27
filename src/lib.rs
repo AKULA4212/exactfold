@@ -1,4 +1,5 @@
 //! Shared machinery for the ExactFold command-line program.
+pub mod aliases;
 pub mod compact;
 mod index;
 pub mod tokens;

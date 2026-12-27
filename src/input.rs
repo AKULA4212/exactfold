@@ -22,8 +22,26 @@ static CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| Regex::new(PATTERN).unwra
 // regex. Most program text that says "token" or "password" is not assigning
 // one. Every matched assignment ends in a known suffix followed by an
 // optional quote, whitespace and ':' or '='. CLI flags have separate markers.
-// Non-ASCII spellings that can fold to ASCII take the full matcher directly.
+// Normalize the four non-ASCII variants before both checks. Otherwise one
+// long s anywhere in a file can force an expensive Unicode boundary search.
 fn credential(s: &str) -> bool {
+    if !s.is_ascii() && s.contains(['İ', 'ı', 'ſ', 'K']) {
+        let plain = s
+            .chars()
+            .map(|c| match c {
+                'İ' | 'ı' => 'i',
+                'ſ' => 's',
+                'K' => 'k',
+                _ => c,
+            })
+            .collect::<String>();
+        candidate(&plain)
+    } else {
+        candidate(s)
+    }
+}
+
+fn candidate(s: &str) -> bool {
     const FIELDS: &[&str] = &[
         "authorization",
         "password",
@@ -59,7 +77,7 @@ fn credential(s: &str) -> bool {
         "--token",
     ];
     const PROVIDER: &[&str] = &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
-    const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t", "İ", "ı", "ſ", "K"];
+    const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t"];
     static START: LazyLock<aho_corasick::AhoCorasick> = LazyLock::new(|| {
         aho_corasick::AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
@@ -95,14 +113,7 @@ fn credential(s: &str) -> bool {
             }
             true
         });
-    if !candidate {
-        return false;
-    }
-    if !s.is_ascii() && s.contains(['İ', 'ı']) {
-        marked(&s.replace(['İ', 'ı'], "i"))
-    } else {
-        marked(s)
-    }
+    candidate && marked(s)
 }
 
 fn marked(s: &str) -> bool {

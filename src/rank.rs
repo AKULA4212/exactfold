@@ -142,7 +142,34 @@ pub(super) fn spread(items: &[usize]) -> Vec<usize> {
 }
 
 fn mask(s: &str) -> String {
-    re!(r"[0-9]+").replace_all(&fold_case(s), "#").into_owned()
+    let mut out = String::with_capacity(s.len());
+    let mut number = false;
+    if s.is_ascii() {
+        for b in s.bytes() {
+            if b.is_ascii_digit() {
+                if !number {
+                    out.push('#');
+                }
+                number = true;
+            } else {
+                out.push(char::from(b.to_ascii_lowercase()));
+                number = false;
+            }
+        }
+    } else {
+        for c in fold_case(s).chars() {
+            if c.is_ascii_digit() {
+                if !number {
+                    out.push('#');
+                }
+                number = true;
+            } else {
+                out.push(c);
+                number = false;
+            }
+        }
+    }
+    out
 }
 
 fn unusual(rows: &[Row]) -> Vec<usize> {
@@ -203,9 +230,15 @@ fn rare_rows(rows: &[Row]) -> Vec<usize> {
     let shapes: Vec<_> = rows
         .iter()
         .map(|r| {
-            mask(&r.text.chars().take(120).collect::<String>())
-                .trim()
-                .to_owned()
+            let text = r.text.as_ref();
+            let prefix = if text.len() <= 120 {
+                text
+            } else if text.is_ascii() {
+                &text[..120]
+            } else {
+                &text[..text.char_indices().nth(120).map_or(text.len(), |x| x.0)]
+            };
+            mask(prefix.trim())
         })
         .collect();
     let mut freqs = HashMap::new();

@@ -1,10 +1,10 @@
 //! Explicit command capture. No shell expansion, interception or retries.
-use super::{Args, with_store};
+use super::{Args, Pending, with_store};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use exactfold::{
     MAX, budget, count, input,
-    storage::{self, Store, digest},
+    storage::{self, digest},
     text,
 };
 use std::ffi::OsString;
@@ -124,11 +124,11 @@ fn capture(argv: &[OsString], mask: libc::mode_t, code: &mut u8) -> Result<(Exit
     Ok((status, raw))
 }
 
-fn failure(db: &Store, raw: &str, label: &str, limit: Option<usize>) -> Result<String> {
+fn failure(raw: &str, label: &str, limit: Option<usize>) -> Result<Pending> {
     if raw.is_empty() {
         let text = format!("[{label} · no output]\n");
-        db.record("run/failure", 0, count(&text))?;
-        return Ok(text);
+        let n = count(&text);
+        return Ok(Pending::new("run/failure", text, 0, n));
     }
     let id = digest(raw);
     let source = count(raw);
@@ -147,9 +147,14 @@ fn failure(db: &Store, raw: &str, label: &str, limit: Option<usize>) -> Result<S
     } else {
         full
     };
-    db.save(&id, raw, source)?;
-    db.record("run/failure", source, count(&out))?;
-    Ok(out)
+    let snapshot = storage::Encoded::new(&id, raw, source, None)?;
+    Ok(Pending::from_snapshot(
+        "run/failure",
+        out,
+        snapshot,
+        source,
+        None,
+    ))
 }
 
 pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
@@ -194,13 +199,12 @@ pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
         *code = 125;
     }
     let raw = input::decode(bytes).map_err(|e| anyhow::anyhow!("{display} · {e}"))?;
-    let out = with_store(|db, thread| {
-        if status.success() {
-            args.view(db, raw, thread)
-        } else {
-            failure(db, &raw, &display, args.budget)
-        }
-    })
+    let out = if status.success() {
+        args.view(raw)
+    } else {
+        failure(&raw, &display, args.budget)
+            .and_then(|prepared| with_store(|db, _| prepared.commit(db)))
+    }
     .with_context(|| format!("{display} · processing captured output failed"))?;
     if status.success() {
         *code = 0;

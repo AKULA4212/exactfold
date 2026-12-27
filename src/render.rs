@@ -111,7 +111,49 @@ pub fn render<'a>(
             }
         }
     }
+    if a >= 150
+        && best.shown > a / 2
+        && !s.starts_with("diff --git ")
+        && opts.view_budget.is_none_or(|limit| limit > a / 6)
+        && let Some(body) = crate::aliases::phrases(s)
+    {
+        best.consider(s, id, "aliases", body);
+    }
     best
+}
+
+/// Apply the same full-view or preview decision for display and dry runs.
+pub fn bounded<'a>(
+    s: &'a str,
+    id: &str,
+    past: &[Vec<Fingerprint>],
+    salt: &[u8],
+    opts: Options,
+) -> Result<View<'a>> {
+    let mut view = render(s, id, past, salt, &opts);
+    let old = opts.old;
+    let watch = old.is_some() || opts.missing;
+    if watch && !matches!(view.mode, "diff" | "inline diff") {
+        let msg = if let Some((old_id, before)) = old {
+            format!(
+                "[changed vs {old_id}, {} → {} lines; current view, no diff · exactfold get {id}]\n",
+                before.split_inclusive('\n').count(),
+                s.split_inclusive('\n').count()
+            )
+        } else {
+            format!("[no prior baseline; new baseline {id}]\n")
+        };
+        view.replace(view.mode, msg + &view.text);
+    }
+    // A short template for the new version is still not a comparison.
+    // Within a budget, keep old/new evidence when the full diff did not fit.
+    if let Some(limit) = opts.view_budget
+        && (view.shown > limit
+            || old.is_some() && view.source > limit && !matches!(view.mode, "diff" | "inline diff"))
+    {
+        view.replace("preview", budget::preview(s, id, limit, opts)?);
+    }
+    Ok(view)
 }
 
 pub fn json_selection(

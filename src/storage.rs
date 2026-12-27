@@ -118,7 +118,25 @@ pub fn open() -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.busy_timeout(Duration::from_secs(10))?;
+    // A group of short-lived CLI processes can otherwise retry in lockstep,
+    // with gaps much longer than the writes. Spread retries over a few ms
+    // and cap actual time spent waiting for each lock.
+    let mut start = None;
+    let mut jitter = std::process::id();
+    db.busy_handler(Some(move |retry: i32| {
+        let began = if retry == 0 {
+            start.insert(std::time::Instant::now())
+        } else {
+            start.get_or_insert_with(std::time::Instant::now)
+        };
+        let Some(left) = Duration::from_secs(10).checked_sub(began.elapsed()) else {
+            return false;
+        };
+        jitter = jitter.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let micros = (retry.clamp(1, 8) as u64) * 125 + u64::from(jitter >> 21);
+        std::thread::sleep(left.min(Duration::from_micros(micros)));
+        true
+    }))?;
     db.execute_batch(
         "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;",
     )?;
@@ -142,6 +160,38 @@ pub fn open() -> Result<Connection> {
     // Even an unsuccessful read must leave expired rows deleted.
     tx.commit()?;
     Ok(db)
+}
+
+/// Prepare compressed bytes without holding a SQLite write transaction.
+/// The optional language is the only file hint retained. No path is stored.
+pub struct Encoded {
+    id: String,
+    source: usize,
+    raw: Vec<u8>,
+    lang: Option<crate::navigation::Language>,
+}
+
+impl Encoded {
+    pub fn new(
+        id: &str,
+        s: &str,
+        source: usize,
+        lang: Option<crate::navigation::Language>,
+    ) -> Result<Self> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(s.as_bytes())?;
+        let raw = encoder.finish()?;
+        Ok(Self {
+            id: id.to_owned(),
+            raw,
+            source,
+            lang,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 pub struct Store<'a> {
@@ -264,25 +314,6 @@ impl Store<'_> {
         self.fetch(id)?.ok_or_else(|| anyhow::anyhow!(MISSING))
     }
 
-    /// Store only a known language, never a path. Existing 0.3 databases
-    /// stay readable in both directions. Deleting a snapshot clears its hint.
-    pub fn save_as(
-        &self,
-        id: &str,
-        s: &str,
-        source: usize,
-        lang: Option<crate::navigation::Language>,
-    ) -> Result<()> {
-        self.save(id, s, source)?;
-        if let Some(lang) = lang {
-            self.db.execute(
-                "REPLACE INTO languages VALUES(?,?,?)",
-                params![self.ns, id, lang.as_str()],
-            )?;
-        }
-        Ok(())
-    }
-
     pub fn language(&self, id: &str) -> Result<Option<crate::navigation::Language>> {
         let name: Option<String> = self
             .db
@@ -298,17 +329,31 @@ impl Store<'_> {
     }
 
     pub fn save(&self, id: &str, s: &str, source: usize) -> Result<()> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(s.as_bytes())?;
-        let raw = encoder.finish()?;
+        self.persist(&Encoded::new(id, s, source, None)?)
+    }
+
+    /// The caller commits this together with its counters and labels.
+    pub fn persist(&self, encoded: &Encoded) -> Result<()> {
+        let Encoded {
+            id,
+            raw,
+            source,
+            lang,
+        } = encoded;
         self.db.execute(
             "REPLACE INTO cache VALUES(?,?,?,?)",
             params![self.ns, id, now(), raw],
         )?;
         self.db.execute(
             "REPLACE INTO token_counts VALUES(?,?,?,?)",
-            params![self.ns, id, source as i64, count(&unchanged(id)) as i64],
+            params![self.ns, id, *source as i64, count(&unchanged(id)) as i64],
         )?;
+        if let Some(lang) = lang {
+            self.db.execute(
+                "REPLACE INTO languages VALUES(?,?,?)",
+                params![self.ns, id, lang.as_str()],
+            )?;
+        }
         self.db.execute(
             "DELETE FROM cache WHERE rowid IN (SELECT rowid FROM
             (SELECT rowid,sum(length(raw)) OVER (ORDER BY ts DESC,rowid DESC) AS bytes,
@@ -412,6 +457,7 @@ impl Store<'_> {
             if matches!(
                 mode.as_str(),
                 "raw"
+                    | "aliases"
                     | "runs"
                     | "prefix"
                     | "numeric"

@@ -1,8 +1,10 @@
 use crate::lines;
 use caseless::Caseless;
+#[cfg(test)]
 use regex::Regex;
 use std::borrow::Cow;
 use std::fmt::Write as _;
+#[cfg(test)]
 use std::sync::LazyLock;
 
 pub fn fold_case(s: &str) -> String {
@@ -187,38 +189,65 @@ pub fn select(s: &str, terms: &[String], context: usize) -> String {
 
 /// Return the literal text between numbers plus the unmodified number spellings.
 pub fn numbers(line: &str) -> Option<(Vec<&str>, Vec<&str>)> {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)").unwrap()
-    });
-    if !line.bytes().any(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    let b = line.as_bytes();
+    let mut at = 0;
     let mut fragments = Vec::new();
-    let mut values = Vec::new();
-    let mut prev = 0;
-    for m in NUMBER.find_iter(line) {
-        if values.len() == 12 {
+    let mut fields = Vec::new();
+    while let Some(p) = b[at..].iter().position(u8::is_ascii_digit) {
+        if fields.len() == 12 {
             return None;
         }
-        let mut i = m.start();
-        // Keep separators in dates, labels and version strings outside a number.
-        if m.as_str().starts_with(['+', '-'])
-            && line[..i]
+        let first = at + p;
+        let mut i = first;
+        // A sign in "n-10", a version or a date belongs to the literal
+        // separator. Keep the original value spelling in every other case.
+        if first > at
+            && matches!(b[first - 1], b'+' | b'-')
+            && !line[..first - 1]
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
         {
-            i += 1;
+            i -= 1;
         }
-        fragments.push(&line[prev..i]);
-        values.push(&line[i..m.end()]);
-        prev = m.end();
+        let mut j = first + 1;
+        if b[first] == b'0'
+            && matches!(b.get(j), Some(b'x' | b'X'))
+            && b.get(j + 1).is_some_and(u8::is_ascii_hexdigit)
+        {
+            j += 2;
+            while b.get(j).is_some_and(u8::is_ascii_hexdigit) {
+                j += 1;
+            }
+        } else {
+            while b.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+                j += 2;
+                while b.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+            }
+            if matches!(b.get(j), Some(b'e' | b'E')) {
+                let digits = j + 1 + usize::from(matches!(b.get(j + 1), Some(b'+' | b'-')));
+                if b.get(digits).is_some_and(u8::is_ascii_digit) {
+                    j = digits + 1;
+                    while b.get(j).is_some_and(u8::is_ascii_digit) {
+                        j += 1;
+                    }
+                }
+            }
+        }
+        fragments.push(&line[at..i]);
+        fields.push(&line[i..j]);
+        at = j;
     }
-    fragments.push(&line[prev..]);
-    if values.is_empty() {
+    if fields.is_empty() {
         return None;
     }
-    Some((fragments, values))
+    fragments.push(&line[at..]);
+    Some((fragments, fields))
 }
 
 pub(crate) fn numeric_group(shape: &[&str], rows: &[Vec<&str>]) -> Option<String> {
@@ -393,4 +422,61 @@ pub fn numbered(s: &str) -> Option<String> {
         out.push_str(row);
     }
     Some(out)
+}
+
+#[cfg(test)]
+fn reference_numbers(line: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)").unwrap()
+    });
+    if !line.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut fragments = Vec::new();
+    let mut values = Vec::new();
+    let mut prev = 0;
+    for m in NUMBER.find_iter(line) {
+        if values.len() == 12 {
+            return None;
+        }
+        let mut i = m.start();
+        // Keep separators in dates, labels and version strings outside a number.
+        if m.as_str().starts_with(['+', '-'])
+            && line[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
+        {
+            i += 1;
+        }
+        fragments.push(&line[prev..i]);
+        values.push(&line[i..m.end()]);
+        prev = m.end();
+    }
+    fragments.push(&line[prev..]);
+    if values.is_empty() {
+        return None;
+    }
+    Some((fragments, values))
+}
+
+#[test]
+fn number_scanner_matches_the_reference() {
+    // Decimal/hex prefix collisions, incomplete exponents, signs in
+    // versions, numbered paths and Unicode are deliberately interleaved.
+    let alphabet = [
+        "0", "1", "03", "123", "x", "0X", "0x03ef", "2e-6", "-4E+1", "e", "f", "X", "x99", "-",
+        "+", "=", ".", "0.35", "1.3.4", "/", " ", ":", "_", "\n", "Ф", "②", "ž", "漢", "٢", "💡",
+    ];
+    let mut state = 0x9acd_e2b1_u32;
+    let mut sample = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize
+    };
+    for _ in 0..15_000 {
+        let s = (0..1 + sample() % 54)
+            .map(|_| alphabet[sample() % alphabet.len()])
+            .collect::<String>();
+        assert_eq!(numbers(&s), reference_numbers(&s), "{s:?}");
+    }
 }

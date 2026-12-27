@@ -14,6 +14,7 @@ use std::env;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
+mod cost;
 mod pack;
 mod recall;
 mod runner;
@@ -23,7 +24,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold save [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -102,6 +103,56 @@ fn scoped_key(key: &str) -> Result<String> {
         .concat(),
     ))
 }
+/// A complete view staged for a short atomic write. The snapshot, latest
+/// label, recent fingerprints and ledger must either all commit or none do.
+struct Pending {
+    text: String,
+    mode: String,
+    source: usize,
+    shown: usize,
+    save: Option<(storage::Encoded, Option<String>)>,
+    visible: Option<(String, Vec<storage::Fingerprint>)>,
+}
+impl Pending {
+    fn new(mode: &str, text: String, source: usize, shown: usize) -> Self {
+        Self {
+            text,
+            mode: mode.into(),
+            source,
+            shown,
+            save: None,
+            visible: None,
+        }
+    }
+
+    fn from_snapshot(
+        mode: &str,
+        text: String,
+        snapshot: storage::Encoded,
+        source: usize,
+        key: Option<String>,
+    ) -> Self {
+        let shown = count(&text);
+        let mut result = Self::new(mode, text, source, shown);
+        result.save = Some((snapshot, key));
+        result
+    }
+
+    fn commit(self, db: &Store) -> Result<String> {
+        if let Some((scope, fingerprints)) = self.visible {
+            db.remember(&scope, &fingerprints)?;
+        }
+        if let Some((snapshot, key)) = self.save {
+            db.persist(&snapshot)?;
+            if let Some(key) = key {
+                db.track(&key, snapshot.id(), false)?;
+            }
+        }
+        db.record(&self.mode, self.source, self.shown)?;
+        Ok(self.text)
+    }
+}
+
 impl Args {
     fn check(&self) -> Result<()> {
         let cmd = self.file.as_str();
@@ -260,27 +311,49 @@ impl Args {
         Ok(out)
     }
 
-    fn view(&self, db: &Store, s: String, thread: &str) -> Result<String> {
+    fn view(&self, s: String) -> Result<String> {
+        // Advancing a shared label is a read-modify-write operation. Serialize
+        // it from the first lookup so two comparisons cannot use a stale base.
+        if self.key.is_some() || self.against.is_some() {
+            return with_store(|db, thread| self.prepare(db, s, thread)?.commit(db));
+        }
+        let (thread, _) = session()?;
+        let conn = storage::open()?;
+        let db = Store {
+            db: &conn,
+            ns: namespace(&thread),
+        };
+        // A recent-output lookup is advisory. Concurrent renders may both
+        // show the same lines in full, but cannot claim to have seen output
+        // from an uncommitted view.
+        let prepared = self.prepare(&db, s, &thread)?;
+        transaction(conn, &thread, |db, _| prepared.commit(db))
+    }
+
+    fn prepare(&self, db: &Store, s: String, thread: &str) -> Result<Pending> {
         let id = digest(&s);
         let lang = self.lang.or_else(|| Language::from_path(&self.file));
         let cwd = env::current_dir()?;
         if let Some(label) = &self.baseline {
             ensure!(!s.is_empty(), "Refusing to checkpoint an empty source");
             let n = count(&s);
-            db.save_as(&id, &s, n, lang)?;
-            db.track(&scoped_key(label)?, &id, false)?;
+            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
             let msg = format!(
                 "[baseline stored: {} lines, exactfold get {id}]\n",
                 s.split_inclusive('\n').count()
             );
-            db.record("baseline", n, count(&msg))?;
-            return Ok(msg);
+            return Ok(Pending::from_snapshot(
+                "baseline",
+                msg,
+                snapshot,
+                n,
+                Some(scoped_key(label)?),
+            ));
         }
         if let Some((mode, out)) = self.targeted(lang, &s, &id, true)? {
             let n = count(&s);
-            db.save_as(&id, &s, n, lang)?;
-            db.record(mode, n, count(&out))?;
-            return Ok(out);
+            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
+            return Ok(Pending::from_snapshot(mode, out, snapshot, n, None));
         }
         let key = self.key.as_deref().map(scoped_key).transpose()?;
         let prior_id = if let Some(k) = &key {
@@ -295,8 +368,7 @@ impl Args {
                     if let Some(k) = &key {
                         db.track(k, &id, true)?;
                     }
-                    db.record("watch/unchanged", a, b)?;
-                    return Ok(unchanged(&id));
+                    return Ok(Pending::new("watch/unchanged", unchanged(&id), a, b));
                 }
                 ensure!(self.against.is_none(), storage::MISSING);
                 None
@@ -328,46 +400,33 @@ impl Args {
             view_budget: self.budget,
             ..Default::default()
         };
-        let mut view = render::render(&s, &id, &past, &salt, &opts);
-        if watch && !matches!(view.mode, "diff" | "inline diff") {
-            let msg = if let Some((old_id, before)) = old {
-                format!(
-                    "[changed vs {old_id}, {} → {} lines; current view, no diff · exactfold get {id}]\n",
-                    before.split_inclusive('\n').count(),
-                    s.split_inclusive('\n').count()
-                )
-            } else {
-                format!("[no prior baseline; new baseline {id}]\n")
-            };
-            view.replace(view.mode, msg + &view.text);
+        let view = render::bounded(&s, &id, &past, &salt, opts)?;
+        let mut visible = None;
+        if recent && view.mode != "preview" {
+            visible = Some((scope, repeat::visible(&s, view.mode, &view.text, &salt)));
         }
-        // A short template for the new version is still not a comparison.
-        // Within a budget, keep old/new evidence when the full diff did not fit.
-        if let Some(limit) = self.budget
-            && (view.shown > limit
-                || old.is_some()
-                    && view.source > limit
-                    && !matches!(view.mode, "diff" | "inline diff"))
-        {
-            view.replace("preview", budget::preview(&s, &id, limit, opts)?);
-        } else if recent {
-            db.remember(&scope, &repeat::visible(&s, view.mode, &view.text, &salt))?;
-        }
-        if watch || view.mode != "raw" {
-            db.save_as(&id, &s, view.source, lang)?;
-        }
-        if let Some(k) = key {
-            db.track(&k, &id, false)?;
-        }
+        let save = if watch || view.mode != "raw" {
+            Some((storage::Encoded::new(&id, &s, view.source, lang)?, key))
+        } else {
+            None
+        };
         let mode = if watch {
             format!("watch/{}", view.mode)
         } else {
             view.mode.to_owned()
         };
-        db.record(&mode, view.source, view.shown)?;
-        Ok(match view.text {
+        let (source, shown) = (view.source, view.shown);
+        let text = match view.text {
             std::borrow::Cow::Borrowed(_) => s,
             std::borrow::Cow::Owned(out) => out,
+        };
+        Ok(Pending {
+            text,
+            mode,
+            source,
+            shown,
+            save,
+            visible,
         })
     }
 }
@@ -396,11 +455,14 @@ fn run(mut args: Args) -> Result<String> {
     if args.only_count {
         return Ok(format!("{}\n", count(&raw)));
     }
-    with_store(|db, thread| match cmd {
+    if !matches!(cmd, "stats" | "purge" | "get") {
+        return args.view(raw);
+    }
+    with_store(|db, _| match cmd {
         "stats" => db.report(args.all, args.json),
         "purge" => db.purge(),
         "get" => args.recall(db, &recall::resolve(db, args.id.as_ref().unwrap())?),
-        _ => args.view(db, raw, thread),
+        _ => unreachable!(),
     })
 }
 
@@ -426,17 +488,26 @@ fn session() -> Result<(String, &'static str)> {
     Ok((String::new(), "local"))
 }
 
+fn namespace(thread: &str) -> String {
+    digest(if thread.is_empty() { "local" } else { thread })
+}
+
 fn with_store(f: impl FnOnce(&Store, &str) -> Result<String>) -> Result<String> {
     let (thread, _) = session()?;
-    let ns = digest(if thread.is_empty() {
-        "local"
-    } else {
-        thread.as_str()
-    });
-    let mut conn = storage::open()?;
+    transaction(storage::open()?, &thread, f)
+}
+
+fn transaction(
+    mut conn: rusqlite::Connection,
+    thread: &str,
+    f: impl FnOnce(&Store, &str) -> Result<String>,
+) -> Result<String> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let db = Store { db: &tx, ns };
-    let output = f(&db, &thread)?;
+    let db = Store {
+        db: &tx,
+        ns: namespace(thread),
+    };
+    let output = f(&db, thread)?;
     tx.commit()?;
     Ok(output)
 }
@@ -449,6 +520,7 @@ fn main() -> ExitCode {
     let result = match command.as_deref().and_then(|s| s.to_str()) {
         Some("run") => runner::run(inherited, &mut code),
         Some("pack") => pack::run(),
+        Some("cost") => cost::run(),
         Some("save") => recall::save(),
         Some("recent") => recall::recent(),
         Some("find") => recall::find(),
