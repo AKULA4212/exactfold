@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Offline tour of a trusted ExactFold binary. Run with Bash on Linux.
+set -euo pipefail
+shopt -s inherit_errexit
+umask 077
+ru=0
+usage() { printf '%s\n' 'bash tour.sh [--ru] [path/to/exactfold]'; }
+case "${1-}" in
+    --help|-h) usage; exit 0 ;;
+    --ru) ru=1; shift ;;
+esac
+(( $# <= 1 )) || { usage >&2; exit 2; }
+say() { if (( ru )); then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+fail() { say "$1" "$2" >&2; exit 1; }
+program=${1-}
+if [[ -z "$program" ]]; then program=$(type -P exactfold || true); fi
+[[ -f "$program" && -x "$program" ]] ||
+    fail 'Pass the path to ExactFold 0.4.1 or later.' 'Укажите путь к ExactFold 0.4.1 или новее.'
+program=$(realpath -- "$program")
+work=$(mktemp -d -- /tmp/exactfold-tour.XXXXXXXXXX)
+readonly work
+trap 'rm -r -- "$work"' EXIT
+cd -- "$work"
+ef() {
+    env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 HOME="$work" XDG_RUNTIME_DIR="$work" \
+        EXACTFOLD_SESSION=tour "$program" "$@"
+}
+version=$(ef --version)
+ef --help > options
+grep -Fq -- '--changes' options ||
+    fail 'Update to ExactFold 0.4.1 or later.' 'Обновите ExactFold до версии 0.4.1 или новее.'
+tokens() {
+    local file count sum=0
+    for file in "$@"; do
+        count=$(ef --count "$file") || return 1
+        [[ $count =~ ^[0-9]+$ ]] || return 1
+        sum=$((sum + count))
+    done
+    printf '%d\n' "$sum"
+}
+command_cost() { printf '%s' "$1" | ef --count; }
+check_original() {
+    local id
+    id=$(sha256sum -- "$1")
+    ef get "${id:0:16}" | cmp - "$1"
+}
+# The two modeled command strings exclude the test harness and its checks.
+row() {
+    local before after
+    [[ $3 =~ ^[0-9]+$ && $4 =~ ^[0-9]+$ ]] || fail 'Counting failed' 'Не удалось подсчитать токены'
+    before=$(command_cost "$5")
+    after=$(command_cost "$6")
+    [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] || exit 1
+    printf '%s\n' "$6" | sed 's/^/  /'
+    printf '  %s   %d → %d   (%+d)\n' "$(say "$1" "$2")" \
+        "$(($3 + before))" "$(($4 + after))" "$(($4 + after - $3 - before))"
+}
+printf 'ExactFold %s  ·  o200k_base\n' "$version"
+say 'Generated examples. Tokens for output + command. Negative means fewer.' \
+    'Учебные примеры. Токены вывода и команды. Минус означает экономию.'
+printf '\n'
+
+evidence() { sed 's/^/    /'; printf '\n'; }
+
+# 1. Count both reads, including the first response and both label arguments.
+seq 1 800 > before
+sed '400s/.*/changed/' before > after
+ef -k report before > first
+ef -k report after > second
+check_original before
+check_original after
+grep -Fxq -- '-400' second
+grep -Fxq -- '+changed' second
+ef get @report 400:400 > line
+grep -Fxq changed line
+row 'Repeated report, two reads' 'Два чтения отчёта' \
+    "$(tokens before after)" "$(tokens first second)" \
+    $'cat before\ncat after' $'exactfold -k report before\nexactfold -k report after'
+
+grep -Ex '[-]400|[+]changed' second | evidence
+# 2. Capture stderr once and read one line back from the retained snapshot.
+for ((i=1; i<=450; i++)); do
+    if (( i == 237 )); then
+        printf 'FATAL check failed at server.rs:72 expected 201 got 503\n'
+    else
+        printf 'worker %s replied 200 in %dms\n' "$i" "$((i % 11))"
+    fi
+done > log
+printf '%s\n' 'echo 1 >>runs' 'cat log >&2' 'exit 17' > check.sh
+code=0
+ef run -b 160 -- bash check.sh > preview || code=$?
+[[ $code == 17 ]] || fail 'Unexpected exit status' 'Неожиданный код выхода'
+grep -Fq 'FATAL check failed at server.rs:72' preview
+size=$(tokens preview)
+(( size <= 160 ))
+ef get last 237:237 > detail
+sed -n '237p' log | cmp - detail
+check_original log
+[[ $(cat runs) == 1 ]]
+row 'Failed test, preview + one line' 'Ошибка, обзор и одна строка' \
+    "$(tokens log)" "$(tokens preview detail)" \
+    'bash check.sh' $'exactfold run -b 160 -- bash check.sh\nexactfold get last 237:237'
+
+evidence < detail
+# 3. A text patch with two replacements and real hunk coordinates.
+cat > edit.diff <<'PATCH'
+diff --git a/config.ini b/config.ini
+index 288ef5d..825b4fa 100644
+--- a/config.ini
++++ b/config.ini
+@@ -1,8 +1,8 @@
+ [worker]
+ retries=3
+ interval=5
+-timeout=12
++timeout=15
+ transport=http
+ pool=3
+-verbose=false
++verbose=true
+ parallel=4
+PATCH
+ef --changes edit.diff > edits
+check_original edit.diff
+grep -E '^[+-][a-z]' edit.diff > signed
+grep -E '^[+-]' edits | cmp - signed
+grep -Fxq '@@ -4 +4' edits
+grep -Fxq '@@ -7 +7' edits
+row 'All four edit rows' 'Все четыре изменённые строки' \
+    "$(tokens edit.diff)" "$(tokens edits)" 'cat edit.diff' 'exactfold --changes edit.diff'
+
+evidence < signed
+# 4. A very short result costs more to wrap.
+printf 'OK\n' > tiny
+ef < tiny > same
+cmp tiny same
+row 'Short result' 'Короткий ответ' "$(tokens tiny)" "$(tokens same)" \
+    'cat tiny' 'cat tiny | exactfold'
+evidence < same
+say 'Passed. All originals matched. Exit 17 was preserved. The test ran once.' \
+    'Готово. Оригиналы совпали. Код выхода 17 сохранён. Тест выполнен один раз.'
+say 'Extra verification reads are excluded. A preview may omit details.' \
+    'Дополнительные проверки не учтены в стоимости. В обзоре видна только часть данных.'

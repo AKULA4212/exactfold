@@ -2,7 +2,7 @@
 
 **Give a coding agent the change, the failure or the function it needs. Keep the original one command away.**
 
-[Install](#install) · [Try it](#try-it) · [Measurements](BENCHMARKS.md) · [MCP](MCP.md) · [Русский](README.ru.md)
+[Install](#install) · [Try it](#try-it) · [Offline tour](#verify-the-cli-in-a-minute) · [Measurements](BENCHMARKS.md) · [MCP](MCP.md) · [Русский](README.ru.md)
 
 ExactFold is a local Rust CLI for Linux x86-64 and ARM64. It counts text tokens, folds repeated output, compares snapshots and lets you put a hard limit on a preview. The static binary includes the tokenizer and parsers. It needs no API key, Python runtime or background service.
 
@@ -71,6 +71,19 @@ bash "$HOME/.local/share/exactfold/releases/0.4.1/install.sh" --rollback
 On a first install, rollback removes only the launcher. Versioned files remain. The executable also runs directly from the extracted archive.
 
 To build **from source**, use `cargo build --release --locked` with current stable Rust and a C compiler, then run `target/release/exactfold doctor`. See [build instructions](BUILD.md) and [third-party notices](THIRD_PARTY.txt). `pip` and `uv tool install .` select the older Python 0.2.1 reference kept for tests.
+
+## Verify the CLI in a minute
+
+After installing, download [tour.sh](https://github.com/AKULA4212/exactfold/blob/main/tour.sh) from the source tree, inspect it and run `bash tour.sh`. To test an extracted binary without installing it, use `bash tour.sh ./exactfold`. The tour needs Bash 4.4+, GNU coreutils, grep, sed and cmp. It works offline in a private temporary directory and creates its own examples. It leaves the active snapshot history alone.
+
+| Example | Direct | With ExactFold | What the tour checks |
+|---|---:|---:|---|
+| Two versions of an 800-line sequence | 3,205 | 126 | Both originals and the new line |
+| A failed check among 449 successes | 4,958 | 187 | Exit 17, one launch, the error and a read of line 237 |
+| A small Git patch | 89 | 71 | All four edit rows and their positions |
+| A two-letter reply | **4** | 7 | Unchanged output and the extra command cost |
+
+These generated examples include modeled command text and the replies. Extra verification reads are excluded. The failed check uses a partial preview. For real patch histories and mixed outputs see [measurements](BENCHMARKS.md).
 
 ## Everyday workflows
 
