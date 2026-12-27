@@ -7,8 +7,8 @@ fn decode(body: &str, source: &str) -> String {
     let mut decoded = text.to_owned();
     for row in legend.lines() {
         let (key, quoted) = row.split_once(" = ").unwrap();
-        assert_eq!(key.len(), 3);
-        assert!(key.starts_with('[') && key.ends_with(']') && !source.contains(key));
+        assert_eq!(key.chars().count(), 1);
+        assert!("◆●▲■★※◎△□◇".contains(key) && !source.contains(key));
         assert!(!keys.contains(&key) && text.matches(key).count() >= 2);
         let value: String = serde_json::from_str(quoted).unwrap();
         assert!(!value.contains('\n') && source.contains(&value));
@@ -22,7 +22,7 @@ fn decode(body: &str, source: &str) -> String {
 #[test]
 fn keep_diagnostics_and_real_bracketed_text_untouched() {
     let phrase = "jobs will finish in the background after the specified interval";
-    let mut s = format!("already present [A][B]\r\n--\nERROR {phrase} at the first worker\n");
+    let mut s = format!("already present [A][B]◆●\r\n--\nERROR {phrase} at the first worker\n");
     for i in 0..52 {
         let name = if i % 3 == 0 { "agent" } else { "service" };
         s.push_str(&format!("{name}{i} {phrase} for user group {i}.\r\n"));
@@ -31,7 +31,7 @@ fn keep_diagnostics_and_real_bracketed_text_untouched() {
     s.push_str(&failure);
     s.push_str(&format!("without final LF {phrase}"));
     let body = phrases(&s).unwrap();
-    assert!(body.starts_with("[C] ="));
+    assert!(body.starts_with("▲ ="));
     assert!(body.contains(&format!("ERROR {phrase} at the first worker\n")));
     assert!(body.contains(&failure));
     assert_eq!(decode(&body, &s), s);
@@ -45,7 +45,7 @@ fn keep_diagnostics_and_real_bracketed_text_untouched() {
 fn no_free_names_or_ansi_disables_the_view() {
     let source = "a repeated sentence with several words and enough bytes to be used\n".repeat(90);
     assert!(phrases(&source).is_some());
-    for first in ["[A][B][C][D][E][F][G][H][I][J]", "\x1b[34mblue\x1b[m"] {
+    for first in ["◆●▲■★※◎△□◇", "\x1b[34mblue\x1b[m"] {
         assert!(phrases(&(first.to_owned() + "\n" + &source)).is_none());
     }
 }
@@ -72,6 +72,7 @@ fn mixed_phrases_are_unambiguous_and_deterministic() {
         "src/components/telemetry/utils/update.rs",
         "Ǣ∮漢字/🐴:многоязычный текст «пример»",
         "[B] = \"existing quoted row\"",
+        "▲ ◆ already used ※ ◎",
         "0123456789abcdefZ123456789",
         "0123456789abcdefŻ123456789",
         "abcdef漢字🙂🙂…utf8…",
@@ -98,4 +99,22 @@ fn mixed_phrases_are_unambiguous_and_deterministic() {
         }
     }
     assert!(compact > 100);
+}
+
+#[test]
+fn no_substitutions_inside_snake_case_or_separated_diagnostics() {
+    let repeated = "request_timeout_ms";
+    let tail = "a repeatedly returned sentence about the connection pool";
+    let mut source = String::new();
+    for i in 0..50 {
+        source.push_str(&format!("worker_{repeated}_{i:02} {tail} {i}\n"));
+    }
+    source.push_str(&format!("FAILED: {tail} (5)\n"));
+    let view = phrases(&source).unwrap();
+    let payload = view.split_once("--\n").unwrap().1;
+    for i in 0..50 {
+        assert!(payload.contains(&format!("worker_{repeated}_{i:02}")));
+    }
+    assert!(payload.contains(&format!("FAILED: {tail} (5)\n")));
+    assert_eq!(decode(&view, &source), source);
 }

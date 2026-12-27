@@ -119,3 +119,79 @@ fn separate_panics_get_a_fair_chance() {
         assert!(out.contains(needle), "{out}");
     }
 }
+
+#[test]
+fn keep_system_failures_in_self_contained_and_recent_views() {
+    use exactfold::{aliases, compact, repeat, text};
+
+    let path = "/var/tmp/sample/project/build/temporary/output/";
+    let mut source = String::new();
+    let mut failures = Vec::new();
+    for i in 1..=140 {
+        let detail = match i {
+            22 => "No space left on device",
+            41 => "command not found",
+            69 => "Нет места на диске",
+            82 => "connection refused",
+            _ => "copied",
+        };
+        let row = format!("{path}part-{i}.log {detail}\n");
+        if detail != "copied" {
+            failures.push(row.clone());
+        }
+        source.push_str(&row);
+    }
+    let prior = repeat::visible(&source, "raw", &source, b"scope");
+    for attempt in [
+        repeat::fold(&source, &[prior], b"scope"),
+        compact::paths(&source),
+        compact::series(&source),
+        text::prefixes(&source),
+        text::numeric(&source),
+        aliases::phrases(&source),
+    ] {
+        let body = attempt.expect("candidate for repeated source");
+        for bad in &failures {
+            assert!(body.contains(bad), "{bad} should be visible");
+        }
+    }
+    let numbered = source
+        .lines()
+        .enumerate()
+        .map(|(i, row)| format!("{}|{row}\n", i + 1))
+        .collect::<String>();
+    assert!(
+        text::numbered(&numbered)
+            .unwrap()
+            .contains(&format!("22|{}", failures[0]))
+    );
+    assert!(
+        text::select(&source, &["part-4.log".to_owned()], 0)
+            .contains("4 possible diagnostics omitted at L22,41,69,82")
+    );
+}
+
+#[test]
+fn sgr_in_the_middle_of_an_alert_does_not_hide_its_position() {
+    use exactfold::text;
+    let marker = "💡 \x1b[38:5:27m";
+    let sentence = format!("{marker}FA\x1b[1mTAL\x1b[m disk is full");
+    assert_eq!(text::critical(&sentence), Some(marker.len()));
+    assert_eq!(text::severe(&sentence), Some(marker.len()));
+    for tail in [
+        &sentence[..],
+        "sh: co\x1b[32mmmand not found\x1b[m",
+        "не най\x1b[4mден файл\x1b[m",
+    ] {
+        let raw = format!(
+            "{}\n{} {tail}\n{}",
+            "ok\n".repeat(100),
+            "длинная строка ".repeat(1200),
+            "ok\n".repeat(70)
+        );
+        let out = preview(&raw, 130);
+        assert!(out.contains(tail), "{out}");
+        assert!(out.contains("alerts 1/1"));
+        exactfold::input::validate(&out).unwrap();
+    }
+}

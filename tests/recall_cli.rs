@@ -236,3 +236,86 @@ fn doctor_reports_capabilities_and_returns_json_on_failure() {
     let body = report.to_string();
     assert!(!body.contains("private-bad-runtime") && !body.contains("sensitive-name"));
 }
+
+#[test]
+fn exact_characters_are_relative_to_the_snapshot_or_one_original_line() {
+    let dir = Sandbox::new();
+    let raw = "界\r\n🥁e\u{301}β\nбез перевода";
+    dir.ok(&["save", "-k", "ref"], raw);
+    let slice = |id: &str, range: &str| dir.ok(&["get", id, "--chars", range], "");
+    assert_eq!(slice("last", "2:4"), "\r\n🥁");
+    assert_eq!(slice("@ref", "1:1"), "界");
+    assert_eq!(slice(&digest(raw), "6:6"), "\u{301}");
+    assert_eq!(
+        dir.ok(&["get", "last", "2:2", "--chars", "2:5"], ""),
+        "e\u{301}β\n"
+    );
+    assert_eq!(dir.ok(&["get", "last", "3:3", "--chars", "12:12"], ""), "а");
+    let ledger = dir.ledger()["totals"]["read_tokens"].clone();
+    for invalid in [
+        "0:2",
+        "2:1",
+        "-1:2",
+        "2:",
+        "2:02",
+        "1:900",
+        "1:999999999999999999999999",
+    ] {
+        dir.bad(&["get", "@ref", "--chars", invalid], b"");
+    }
+    for args in [
+        &["get", "last", "2:2", "--chars", "1:6"][..],
+        &["get", "last", "1:2", "--chars", "1:1"],
+        &["get", "last", "4:4", "--chars", "1:1"],
+        &["get", "last", "--chars", "1:2", "-q", "e"],
+        &["get", "last", "--chars", "1:2", "--outline"],
+        &["get", "last", "--chars", "1:2", "--pointer", ""],
+        &["--chars", "1:1"],
+    ] {
+        dir.bad(args, b"");
+    }
+    assert_eq!(dir.ledger()["totals"]["read_tokens"], ledger);
+    dir.ok(&["save"], &"🥁β ".repeat(100));
+    dir.bad(&["get", "last", "--chars", "1:300", "-b", "80"], b"");
+    assert_eq!(
+        dir.ok(&["get", "last", "--chars", "1:3", "-b", "80"], ""),
+        "🥁β "
+    );
+    dir.ok(&["save"], "a\x1b[34mb\x1b[m");
+    for cut in ["1:4", "2:5", "4:7", "6:10"] {
+        dir.bad(&["get", "last", "--chars", cut], b"");
+    }
+    assert_eq!(slice("last", "2:6"), "\x1b[34m");
+}
+
+#[test]
+fn find_prints_runnable_bounded_windows_for_minified_text() {
+    let dir = Sandbox::new();
+    let line = format!("{}Straße🎶{}", "α👍".repeat(1800), "文".repeat(500));
+    let data = format!("head\r\n{line}\r\ntail");
+    dir.ok(&["save"], &data);
+    for cap in ["80", "90", "400"] {
+        let find = dir.ok(&["find", "STRASSE", "-b", cap], "");
+        assert!(count(&find) <= cap.parse().unwrap());
+        let words = find
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &words[0..6],
+            &[
+                "exactfold",
+                "get",
+                &digest(&data),
+                "2:2",
+                "--chars",
+                "3553:3792"
+            ]
+        );
+        let exact = dir.ok(&words[1..6], "");
+        assert_eq!(exact, line.chars().skip(3552).take(240).collect::<String>());
+        assert!(exact.contains("Straße🎶"));
+    }
+}
