@@ -99,15 +99,37 @@ def exercise(work: Path, release: Path, version: str, previous: str):
     with binary.open("r+b") as stream:
         stream.truncate(size)
     assert sha(binary) == signature
+    # An incomplete inventory used to pass sha256sum --check as long
+    # as the files that remained in it were intact.
+    manifest = release / "SHA256SUMS"
+    full = manifest.read_bytes()
+    manifest.write_bytes(full.partition(b"\n")[2])
+    invoke(source, ok=False)
+    original()
+    manifest.write_bytes(full)
+    skill = release / "skills/exactfold/SKILL.md"
+    saved = skill.read_bytes()
+    skill.write_bytes(saved + b"\nchanged\n")
+    invoke(source, ok=False)
+    original()
+    skill.write_bytes(saved)
     invoke(source)
     invoke(source)
     assert entry.is_symlink() and entry.resolve() == install / "exactfold"
     assert sha(entry) == signature
+    for doc in release.rglob("*"):
+        if doc.is_file():
+            copied = install / doc.relative_to(release)
+            assert not copied.is_symlink() and sha(copied) == sha(doc)
+    assert not (home / ".codex").exists() and not (home / ".agents").exists()
     assert (
         subprocess.check_output([entry, "--version"], env=env).decode().strip()
         == version
     )
     assert b"o200k_base ready" in subprocess.check_output([entry, "init"], env=env)
+    demo = subprocess.check_output([entry, "cost", "--demo", "--html"], env=env)
+    assert demo.lower().startswith(b"<!doctype html>")
+    assert bytes(home) not in demo and b"{{DATA}}" not in demo
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         invoke(roll, "--rollback", ok=False)

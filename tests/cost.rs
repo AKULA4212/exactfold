@@ -244,3 +244,53 @@ fn replay_discards_a_long_row_without_reading_its_tail_as_another_output() {
     }
     assert!(!home.file().exists());
 }
+
+#[test]
+fn offline_html_only_contains_the_same_aggregate_counters_as_json() {
+    let home = Sandbox::new();
+    let unique = "private-example-872a</script><img src=never>";
+    let input = format!("first line\n{unique}\nthird line\n");
+    let file = "private-file-name-872a.txt";
+    std::fs::write(home.0.join(file), &input).unwrap();
+    let escaped = serde_json::to_string(&input).unwrap();
+    for (flags, raw) in [
+        (vec!["--demo"], ""),
+        (vec!["-q", unique, file], ""),
+        (vec!["--replay", "-"], escaped.as_str()),
+        (vec!["--replay", "-"], ""),
+    ] {
+        let run = |kind| home.ok(&[&["cost", kind][..], &flags].concat(), raw);
+        let html = run("--html");
+        let counters: Value = serde_json::from_str(&run("--json")).unwrap();
+        assert!(html.to_ascii_lowercase().starts_with("<!doctype html>"));
+        assert!(html.contains("default-src 'none'"));
+        assert!(html.contains(env!("CARGO_PKG_VERSION")));
+        assert!(
+            !html.contains(file)
+                && !html.contains("private-example")
+                && !html.contains(&digest(&input))
+        );
+        assert!(!html.contains("{{DATA}}") && !html.contains("{{VERSION}}"));
+        let embedded = html
+            .split_once("id=\"metrics\">")
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        assert_eq!(serde_json::from_str::<Value>(embedded).unwrap(), counters);
+        for url in [
+            "http://",
+            "https://",
+            "<script src=",
+            "<iframe",
+            "<img",
+            "fetch(",
+            "localStorage",
+        ] {
+            assert!(!html.contains(url), "{url}");
+        }
+    }
+    home.bad(&["cost", "--html", "--json", "--demo"], b"");
+    assert!(!home.file().exists());
+}
