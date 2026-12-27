@@ -131,7 +131,7 @@ Each case compares two adjacent revisions of the same manifest from 100 first-pa
 
 | Input | Pairs | Full current text | First receipts | 0.3.0 replies | 0.4.0 replies | Smaller / larger |
 |---|---:|---:|---:|---:|---:|---:|
-| ripgrep original Cargo.lock | 29 | 136,483 | 654 | 20,326 | 19,500 | 1 / 0 |
+| ripgrep original Cargo.lock | 29 | 136,483 | 654 | 20,326 | 19,292 | 1 / 0 |
 | ripgrep compact JSON | 29 | 119,753 | 647 | 36,837 | 26,115 | 6 / 0 |
 | ripgrep JSON with spaces | 29 | 137,202 | 647 | 36,397 | 26,018 | 6 / 0 |
 | [Axios](https://github.com/axios/axios/commit/b2cb45d5a533a5465c99559b16987e4d5fc08cbc) original package.json | 19 | 46,065 | 422 | 3,435 | 3,435 | 0 / 0 |
@@ -262,3 +262,38 @@ In one run on Python 3.11.16 and pytest 9.2.0, the numbers below count visible, 
 - Both groups informed the ranking. The separate `--stdlib` group was evaluated afterwards. It exercises JSON, CSV, dates, file opening and byte conversion with short and long tracebacks, singly and together. Two details still went missing with five simultaneous failures, even at 400 tokens. Inspect the snapshot before making a fix.
 
 These are deliberately induced faults. Versions and console width can change the formatting. All three commands check the requested budgets and byte recovery using `failures.py` and print JSON Lines with any missed fact names.
+
+## Compare two existing snapshots
+
+When neither version is on disk, `exactfold get @b --against @a` can compare two previously saved results. The following check uses the four pinned checkouts above. 80 first-parent transitions keep all four paths available.
+
+```sh
+.venv/bin/python benchmarks/snapshots.py "$new" ripgrep Cargo.lock --commits 80
+.venv/bin/python benchmarks/snapshots.py "$new" axios package.json --commits 80
+.venv/bin/python benchmarks/snapshots.py "$new" requests src/requests/models.py --commits 80
+.venv/bin/python benchmarks/snapshots.py "$new" express lib/application.js --commits 80
+```
+
+| Input | Changed pairs | Read both | Compare | Compare by ID with cap 400 | Complete under cap |
+|---|---:|---:|---:|---:|---:|
+| ripgrep | 23 | 216,276 | 19,791 | 5,595 | 15 |
+| Axios | 11 | 53,513 | 1,532 | 1,760 | 11 |
+| Requests | 2 | 29,789 | 301 | 341 | 2 |
+| Express | 5 | 35,899 | 1,383 | 1,490 | 5 |
+| Total | 41 | 335,477 | 23,007 | 9,186 | 33 |
+
+All columns count command text and output. Saving each pair with `save -k a` and `save -k b` adds 2,591 tokens across the 41 trials, excluded from each column. Full reads and comparisons use those short labels. Capped comparisons also exercise 16-character content IDs, which can increase command costs. All 41 complete comparisons reconstructed the newer bytes. Eight capped replies were partial and received no reconstruction credit. If both files are in Git already, use `git diff` directly. This measures a way to ask a second question about an earlier result, and gives no credit for hypothetical full reads in `exactfold stats`.
+
+## Profile local outputs without writing a snapshot
+
+```sh
+printf '%s\n' '"one small result"' '"second\nresult\n"' | "$new" cost --replay -
+"$new" cost --replay --json -b 400 approved-results.jsonl
+```
+
+Supply **one JSON string per line**, with any line endings inside the text escaped. The other accepted input is a Codex JSONL file with `response_item` records of type `custom_tool_call_output` or `function_call_output`. Only text with a recognized completed script or process envelope is measured. Incomplete, mixed media, unfamiliar and marked truncated envelopes are skipped. A plain JSON string is taken as the complete output supplied by the caller. A standalone chat message encoded as a JSON string would also be counted. Pass only material you are authorized to process locally. Nothing is selected automatically.
+
+- The stream is processed one physical line at a time, up to 8 MiB per line including its delimiter. Each decoded output must pass the usual 4 MiB limit and input checks. Malformed lines and rejected results are counted separately. Check `inputs` before interpreting totals.
+- Each result starts with no recent history. No stored command is run, no snapshot or ledger is written, and the report contains only counters and assumptions. The comparison uses the same renderer as the CLI.
+- `ordinary` and `capped` charge ` | exactfold` or ` | exactfold -b N` on every measured result. `large only` charges the second suffix only for results larger than N tokens. It counts every smaller result in full and assumes a caller already knows the size.
+- `net` subtracts emitted text and the modeled suffixes. The last column also charges a full retrieval plus `exactfold get ID` on 10% of changed views in expectation. `partial` counts actual previews. A lower token count alone cannot show whether a task succeeded.
