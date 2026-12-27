@@ -63,6 +63,9 @@ struct Cost {
     /// Return counts and assumptions as JSON.
     #[arg(long)]
     json: bool,
+    /// Write a self-contained interactive report to stdout. Redirect it to a .html file.
+    #[arg(long, conflicts_with = "json")]
+    html: bool,
     /// UTF-8 input or a pipe.
     #[arg(value_name = "FILE")]
     file: Option<String>,
@@ -303,5 +306,20 @@ impl Cost {
 }
 
 pub(super) fn run() -> Result<String> {
-    Cost::parse_from(std::env::args_os().skip(1)).report()
+    let mut args = Cost::parse_from(std::env::args_os().skip(1));
+    if !args.html {
+        return args.report();
+    }
+    // Both output modes consume the same aggregate-only JSON. Escape raw
+    // text delimiters even if a future report adds a field containing '<'.
+    args.json = true;
+    let data = args.report()?;
+    let encoded = data
+        .trim_end()
+        .replace('&', r"\u0026")
+        .replace('<', r"\u003c")
+        .replace('>', r"\u003e");
+    Ok(include_str!("report.html")
+        .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+        .replace("{{DATA}}", &encoded))
 }
