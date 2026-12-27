@@ -13,10 +13,16 @@ fn main() {
     let mut check = Sha256::new();
     let mut slots = vec![0u32; index::SLOTS];
     let mut entries = vec![0];
+    // The scanner fast path counts every 1..=3 digit decimal piece as
+    // one token. Include leading zeroes in this build-time invariant.
+    let mut decimals = std::collections::BTreeSet::new();
     for rank in 0..199998u32 {
         let bytes = enc.token_bytes(rank).expect("missing vocabulary rank");
         assert!((1..=128).contains(&bytes.len()));
         let len = bytes.len() as u8;
+        if len <= 3 && bytes.iter().all(u8::is_ascii_digit) {
+            decimals.insert(bytes.to_vec());
+        }
         check.update([len]);
         check.update(bytes);
         let mut i = index::hash(bytes);
@@ -28,6 +34,7 @@ fn main() {
         entries.extend_from_slice(&rank.to_le_bytes()[..3]);
         entries.extend_from_slice(bytes);
     }
+    assert_eq!(decimals.len(), 10 + 100 + 1000, "missing decimal pieces");
     // SHA-256 of (length:u8, bytes) in rank order, from OpenAI tiktoken 0.14.0.
     let digest: [u8; 32] = check.finalize().into();
     let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

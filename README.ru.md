@@ -1,5 +1,7 @@
 # ExactFold
 
+> **Предварительная версия 0.4.0** · Для сборки этой ветки в Linux выполни `cargo build --release --locked`, затем `target/release/exactfold cost --demo`. Появились `run --delta`, `pack --outline`, `find` и `doctor`. Доступны [воспроизводимые проверки](benchmarks/README.md) и [необязательный навык Codex](skills/exactfold/SKILL.md). Ниже пока описана стабильная версия 0.3.0.
+
 [English](README.md) · [Релиз 0.3.0](https://github.com/AKULA4212/exactfold/releases/tag/v0.3.0) · [Замеры](BENCHMARKS.md)
 
 ExactFold помогает разработчикам и ИИ-агентам читать длинный вывод команд. Утилита показывает изменения в отчёте, нужное место в логе, запись JSON или функцию Python. Пока доступен локальный снимок, по его идентификатору можно вернуть исходный текст байт в байт.

@@ -1,5 +1,7 @@
 # ExactFold
 
+> **Preview 0.4.0** · Build this branch with `cargo build --release --locked` on Linux. Try `target/release/exactfold cost --demo` with no configuration. New commands include `run --delta`, `pack --outline`, `find` and `doctor`. See the [reproducible checks](benchmarks/README.md) and [optional Codex skill](skills/exactfold/SKILL.md). The published 0.3.0 instructions below still describe the stable binary.
+
 **Read the change. Retrieve the exact original when you need it.**
 
 [Install](#install) · [Examples](#choose-a-view) · [Performance](BENCHMARKS.md) · [Русский](README.ru.md)
