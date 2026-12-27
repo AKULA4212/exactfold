@@ -33,7 +33,7 @@ struct Pack {
     /// Select lines before sharing the budget. Repeat for OR.
     #[arg(short = 'q', group = "mode", value_name = "TEXT")]
     query: Vec<String>,
-    /// Show code definitions or Markdown headings in each file.
+    /// List definitions, Markdown headings or paths in each Git patch.
     #[arg(long, group = "mode")]
     outline: bool,
     /// Select matching code or document sections in each file. Repeat for OR.
@@ -124,7 +124,7 @@ fn prepare_view(args: &Pack, opts: &Options, src: &mut Source, i: usize) -> Resu
     let id = src.id.as_str();
     let lang = src.lang;
     let (original, mut candidate, selected) = if args.outline || !args.symbol.is_empty() {
-        let which = lang.unwrap_or_default();
+        let which = Language::infer(lang, text);
         let selection = render::Selection::parse(which, text, &args.symbol, args.related)
             .with_context(|| format!("input {} ({})", i + 1, which.as_str()))?;
         let (_, body) = selection.render(text, id, None)?;

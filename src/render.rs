@@ -249,6 +249,12 @@ pub fn bounded<'a>(
     Ok(view)
 }
 
+/// Use a file-aware Git preview only when the caller supplied an exact
+/// section boundary in a fully recognized patch.
+pub fn patch_section(s: &str, id: &str, limit: usize, first: usize, last: usize) -> Option<String> {
+    crate::patch::selected(s, id, limit, &[(first, last)])
+}
+
 pub fn json_selection(
     s: &str,
     id: &str,
@@ -305,6 +311,8 @@ impl Selection {
         let mode = match (self.lang, self.outline) {
             (Language::Python, true) => "python outline",
             (Language::Python, false) => "python subset",
+            (Language::Diff, true) => "diff outline",
+            (Language::Diff, false) => "diff subset",
             (Language::Markdown, true) => "markdown outline",
             (Language::Markdown, false) => "markdown subset",
             (_, true) => "code outline",
@@ -320,6 +328,11 @@ impl Selection {
         let Some(limit) = budget.filter(|&b| count(&complete) > b) else {
             return Ok((mode, complete));
         };
+        if self.lang == Language::Diff && !self.outline {
+            let view = crate::patch::selected(s, id, limit, &data.spans)
+                .ok_or_else(||anyhow::anyhow!("Cannot fit a selected file and edit. Raise the budget or use get ID FIRST:LAST."))?;
+            return Ok(("preview", view));
+        }
         let mut note = String::new();
         if !data.hints.is_empty() {
             let core = format!(

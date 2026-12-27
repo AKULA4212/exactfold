@@ -56,13 +56,13 @@ struct Args {
     /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
     #[arg(long, group = "mode", value_name = "PATH")]
     pointer: Option<String>,
-    /// Override filename or saved language for --outline or -s. Default for stdin is Python.
+    /// Override filename or saved language for --outline or -s. Stdin detects Git patches, otherwise Python.
     #[arg(long, value_enum)]
     lang: Option<Language>,
-    /// Show code definitions or Markdown headings with line ranges.
+    /// List code definitions, Markdown headings or files in a Git patch.
     #[arg(long, group = "mode")]
     outline: bool,
-    /// Select definitions by name, qualified path or Markdown heading. Repeat for OR.
+    /// Select a definition, Markdown heading or exact path in a Git patch. Repeat for OR.
     #[arg(short, long, group = "mode", value_name = "NAME")]
     symbol: Vec<String>,
     /// Include static same-file references with -s.
@@ -165,13 +165,7 @@ impl Args {
         let cmd = self.file.as_str();
         let data = !matches!(cmd, "stats" | "init" | "purge");
         let get = cmd == "get";
-        if !get
-            && self
-                .lang
-                .or_else(|| Language::from_path(cmd))
-                .unwrap_or_default()
-                == Language::Python
-        {
+        if !get && self.lang.or_else(|| Language::from_path(cmd)) == Some(Language::Python) {
             ensure!(
                 self.symbol
                     .iter()
@@ -229,7 +223,7 @@ impl Args {
         }
         if self.outline || !self.symbol.is_empty() {
             return render::Selection::parse(
-                lang.unwrap_or_default(),
+                Language::infer(lang, s),
                 s,
                 &self.symbol,
                 self.related,
@@ -308,10 +302,24 @@ impl Args {
                 s.to_owned()
             });
         }
+        let limit = self.budget.expect("unbounded get returned above");
+        if self.range.is_some()
+            && s.starts_with("diff --git ")
+            && let Some(view) = render::patch_section(
+                &raw,
+                id,
+                limit,
+                first,
+                first + s.split_inclusive('\n').count() - 1,
+            )
+        {
+            db.record("read", 0, count(&view))?;
+            return Ok(view);
+        }
         let out = budget::preview(
             s,
             id,
-            self.budget.unwrap(),
+            limit,
             Options {
                 first,
                 structured: self.range.is_none(),
@@ -323,6 +331,19 @@ impl Args {
     }
 
     fn view(&self, s: String) -> Result<String> {
+        // The text can disambiguate stdin (a Git patch or a Python module).
+        // Validate and render explicit selectors before opening the store.
+        if self.outline || !self.symbol.is_empty() || self.pointer.is_some() {
+            let lang = self.lang.or_else(|| Language::from_path(&self.file));
+            let id = digest(&s);
+            let (mode, out) = self
+                .targeted(lang, &s, &id, true)?
+                .expect("explicit selector");
+            let n = count(&s);
+            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
+            let prepared = Pending::from_snapshot(mode, out, snapshot, n, None);
+            return with_store(|db, _| prepared.commit(db));
+        }
         // Advancing a shared label is a read-modify-write operation. Serialize
         // it from the first lookup so two comparisons cannot use a stale base.
         if self.key.is_some() || self.against.is_some() {
@@ -360,11 +381,6 @@ impl Args {
                 n,
                 Some(scoped_key(label)?),
             ));
-        }
-        if let Some((mode, out)) = self.targeted(lang, &s, &id, true)? {
-            let n = count(&s);
-            let snapshot = storage::Encoded::new(&id, &s, n, lang)?;
-            return Ok(Pending::from_snapshot(mode, out, snapshot, n, None));
         }
         let key = self.key.as_deref().map(scoped_key).transpose()?;
         let prior_id = if let Some(k) = &key {

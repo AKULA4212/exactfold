@@ -19,7 +19,7 @@ fn grammar(lang: Language) -> tree_sitter::Language {
         Language::C => tree_sitter_c::LANGUAGE,
         Language::Cpp => tree_sitter_cpp::LANGUAGE,
         Language::Java => tree_sitter_java::LANGUAGE,
-        Language::Python | Language::Markdown => unreachable!(),
+        Language::Python | Language::Markdown | Language::Diff => unreachable!(),
     }
     .into()
 }

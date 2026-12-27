@@ -121,6 +121,102 @@ fn tap_details(lines: &[Cow<'_, str>], i: usize) -> Vec<usize> {
     hints
 }
 
+/// pytest often repeats the same failure four times. Its final FAILED
+/// row can combine the test name and both operands in a single source line.
+/// Prefer these rows to progress updates. Keep traceback locations separate
+/// because the failure list need not be in traceback order.
+fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
+    if !lines.iter().any(|s| s.contains("===")) {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut positions = Vec::new();
+    let mut messages = Vec::new();
+    let mut tests = Vec::new();
+    let mut outcome = None;
+    let (mut summary, mut details, mut capture, mut first_error) = (false, false, false, false);
+    for (i, s) in lines.iter().enumerate() {
+        let t = s.trim();
+        let banner = t.starts_with("===") && t.ends_with("===");
+        if (summary || details)
+            && t.contains(" in ")
+            && (t.contains(" failed") || t.contains(" error"))
+            && (banner || t.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        {
+            outcome = Some(i);
+        }
+        if banner {
+            let section = t.trim_matches('=').trim();
+            summary = section == "short test summary info";
+            details = matches!(section, "FAILURES" | "ERRORS");
+            capture = false;
+            first_error = true;
+        } else if summary {
+            if (t.starts_with("FAILED ") || t.starts_with("ERROR "))
+                && (t.contains("::") || t.contains(".py"))
+            {
+                names.push(i);
+            }
+        } else if details {
+            if t.starts_with("___") && t.ends_with("___") {
+                tests.push(i);
+                capture = false;
+                first_error = true;
+            } else if t.starts_with("---") && t.contains("Captured ") {
+                capture = true;
+            } else if !capture {
+                if first_error && s.starts_with("E ") && !s[2..].trim().is_empty() {
+                    messages.push(i);
+                    first_error = false;
+                }
+                if !s.starts_with(char::is_whitespace)
+                    && t.split_once(".py:")
+                        .and_then(|(_, after)| after.split_once(':'))
+                        .is_some_and(|(n, _)| {
+                            !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
+                        })
+                {
+                    positions.push(i);
+                }
+            }
+        }
+    }
+    use crate::rank::spread;
+    if names.is_empty() {
+        // -rN omits the detailed failure list. Keep the actual assertion
+        // operands, including mismatches that contain no word like "error".
+        if messages.is_empty() || tests.is_empty() || positions.is_empty() {
+            return Vec::new();
+        }
+        let mut order = spread(&messages);
+        order.extend(spread(&tests));
+        order.extend(outcome);
+        order.extend(spread(&positions));
+        return order;
+    }
+    // A long repeated assertion dump can crowd out every other failure.
+    // In short traceback mode, source locations already include the test
+    // names. Prefer those and the first exception rows to the repeated dump.
+    if !positions.is_empty()
+        && !messages.is_empty()
+        && positions.iter().all(|&i| lines[i].contains(": in "))
+        && names
+            .iter()
+            .any(|&i| lines[i].chars().take(141).count() > 140)
+    {
+        let mut order = spread(&positions);
+        order.extend(spread(&messages));
+        order.extend(outcome);
+        order.extend(spread(&names));
+        return order;
+    }
+    let mut order = spread(&names);
+    order.extend(outcome);
+    order.extend(spread(&positions));
+    order.extend(spread(&messages));
+    order
+}
+
 /// One set of evidence per failure. Cover different failures before adding
 /// context to a single one. The final renderer preserves original line order.
 pub fn priorities(rows: &[Row]) -> Vec<usize> {
@@ -219,10 +315,10 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
             }
         }
     }
+    let mut order = pytest(&lines);
     if blocks.is_empty() {
-        return Vec::new();
+        return order;
     }
-    let mut order = Vec::new();
     let ids = crate::rank::spread(&(0..blocks.len()).collect::<Vec<_>>());
     for depth in 0..blocks.iter().map(Vec::len).max().unwrap_or(0) {
         for &idx in &ids {

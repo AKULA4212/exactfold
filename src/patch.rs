@@ -473,17 +473,62 @@ fn expand(choices: &mut [Choice<'_>], mut left: usize) {
     }
 }
 
+/// Names are literal keys from a parsed patch, never paths to read.
+/// Select whole sections in source order. A miss or ambiguous match fails
+/// before returning anything, even when some of the requested paths exist.
+pub(super) fn selection(s: &str, names: &[String]) -> anyhow::Result<crate::navigation::Source> {
+    use anyhow::{Context, ensure};
+    use std::collections::HashSet;
+    let files =
+        parse(s).context("Expected a complete uncolored Git patch. Try -q or a line range.")?;
+    let mut out = crate::navigation::Source::default();
+    if names.is_empty() {
+        for file in files {
+            out.body.push_str(&file.title());
+        }
+        return Ok(out);
+    }
+    let wanted = names.iter().map(String::as_str).collect::<HashSet<_>>();
+    let mut found = HashSet::new();
+    let rows = crate::lines(s);
+    for f in files {
+        if wanted.contains(f.name) {
+            ensure!(
+                found.insert(f.name),
+                "Ambiguous patch path. Use --outline and a line range."
+            );
+            out.spans.push((f.first, f.last));
+            for row in &rows[f.first - 1..f.last] {
+                out.body.push_str(row);
+            }
+        }
+    }
+    ensure!(
+        wanted.len() == found.len(),
+        "Path missing from patch. Use the exact name from --outline."
+    );
+    Ok(out)
+}
+
+struct Scope {
+    files: usize,
+    edits: usize,
+    selected: bool,
+}
+
 fn header(
     id: &str,
     files: usize,
     edits: usize,
-    total_files: usize,
-    total_edits: usize,
+    scope: &Scope,
     clipped: usize,
     markers: bool,
 ) -> String {
-    let mut label =
-        format!("[preview git · {files}/{total_files} files · {edits}/{total_edits} edits");
+    let part = if scope.selected { " selected" } else { "" };
+    let mut label = format!(
+        "[preview git · {files}/{}{part} files · {edits}/{} edits",
+        scope.files, scope.edits
+    );
     if clipped > 0 {
         write!(label, " · clipped {clipped}").unwrap();
     }
@@ -494,7 +539,7 @@ fn header(
     label
 }
 
-fn build(id: &str, titles: &[String], choices: &[Choice], total: usize) -> String {
+fn build(id: &str, titles: &[String], choices: &[Choice], scope: &Scope) -> String {
     let mut groups = std::collections::BTreeMap::<usize, Vec<&Piece>>::new();
     let mut n = 0;
     let mut clipped = 0;
@@ -508,7 +553,7 @@ fn build(id: &str, titles: &[String], choices: &[Choice], total: usize) -> Strin
             group.push(part);
         }
     }
-    let mut output = header(id, groups.len(), n, titles.len(), total, clipped, markers);
+    let mut output = header(id, groups.len(), n, scope, clipped, markers);
     for (i, mut group) in groups {
         output.push_str(&titles[i]);
         group.sort_unstable_by_key(|row| row.index);
@@ -520,13 +565,36 @@ fn build(id: &str, titles: &[String], choices: &[Choice], total: usize) -> Strin
 }
 
 pub(super) fn preview(s: &str, id: &str, limit: usize) -> Option<String> {
-    let files = parse(s)?;
-    let total = files.iter().map(|f| f.edits.len()).sum::<usize>();
+    display(parse(s)?, id, limit, false)
+}
+
+/// Keep the original patch coordinates. Parsing a sliced patch on its own
+/// could accept a truncated section and would restart file ranges at 1.
+pub(super) fn selected(
+    s: &str,
+    id: &str,
+    limit: usize,
+    spans: &[(usize, usize)],
+) -> Option<String> {
+    let mut files = parse(s)?;
+    files.retain(|f| spans.binary_search(&(f.first, f.last)).is_ok());
+    if files.is_empty() || files.len() != spans.len() {
+        return None;
+    }
+    display(files, id, limit, true)
+}
+
+fn display(files: Vec<File<'_>>, id: &str, limit: usize, selected: bool) -> Option<String> {
+    let scope = Scope {
+        files: files.len(),
+        edits: files.iter().map(|f| f.edits.len()).sum::<usize>(),
+        selected,
+    };
     let titles = files.iter().map(File::title).collect::<Vec<_>>();
     let mut plans = files.iter().map(File::picks).collect::<Vec<_>>();
     let mut todo = VecDeque::from(spread(&(0..files.len()).collect::<Vec<_>>()));
     let mut included = vec![false; files.len()];
-    let mut used = count(&header(id, 0, 0, files.len(), total, 0, false));
+    let mut used = count(&header(id, 0, 0, &scope, 0, false));
     let mut choices = Vec::new();
     let mut skipped = 0;
     while let Some(i) = todo.pop_front() {
@@ -591,21 +659,21 @@ pub(super) fn preview(s: &str, id: &str, limit: usize) -> Option<String> {
         return None;
     }
     if choices.iter().flat_map(|x| &x.parts).any(|p| p.clipped) {
-        let used = count(&build(id, &titles, &choices, total));
+        let used = count(&build(id, &titles, &choices, &scope));
         expand(&mut choices, limit.saturating_sub(used + 1));
     }
-    let whole = build(id, &titles, &choices, total);
+    let whole = build(id, &titles, &choices, &scope);
     if count(&whole) <= limit {
         return Some(whole);
     }
     let (mut lo, mut hi) = (0, choices.len() - 1);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if crate::tokens::exceeds(&build(id, &titles, &choices[..mid], total), limit) {
+        if crate::tokens::exceeds(&build(id, &titles, &choices[..mid], &scope), limit) {
             hi = mid - 1;
         } else {
             lo = mid;
         }
     }
-    (lo > 0).then(|| build(id, &titles, &choices[..lo], total))
+    (lo > 0).then(|| build(id, &titles, &choices[..lo], &scope))
 }

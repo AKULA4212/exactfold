@@ -14,6 +14,8 @@ pub enum Language {
     Python,
     #[value(alias = "md")]
     Markdown,
+    #[value(alias = "patch")]
+    Diff,
     #[value(alias = "rs")]
     Rust,
     #[value(name = "javascript", alias = "js", alias = "jsx")]
@@ -47,6 +49,7 @@ impl Language {
         Some(match ext.to_ascii_lowercase().as_str() {
             "py" | "pyi" | "pyw" => Self::Python,
             "md" | "markdown" | "mdown" | "mkd" => Self::Markdown,
+            "diff" | "patch" => Self::Diff,
             "rs" => Self::Rust,
             "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
             "ts" | "mts" | "cts" => Self::TypeScript,
@@ -65,6 +68,7 @@ impl Language {
         match self {
             Self::Python => "python",
             Self::Markdown => "markdown",
+            Self::Diff => "diff",
             Self::Rust => "rust",
             Self::JavaScript => "javascript",
             Self::TypeScript => "typescript",
@@ -76,6 +80,17 @@ impl Language {
             Self::Cpp => "cpp",
             Self::Java => "java",
         }
+    }
+
+    /// A patch piped from Git has no extension to remember on disk.
+    pub fn infer(hint: Option<Self>, s: &str) -> Self {
+        hint.unwrap_or_else(|| {
+            if s.starts_with("diff --git ") {
+                Self::Diff
+            } else {
+                Self::Python
+            }
+        })
     }
 
     pub fn stored(name: &str) -> Option<Self> {
@@ -94,6 +109,10 @@ impl Language {
                     && !name.chars().any(char::is_control),
                 "Invalid selection name"
             );
+        }
+        if self == Self::Diff {
+            ensure!(!related, "--related applies to code, not patch files");
+            return crate::patch::selection(s, names);
         }
         if self == Self::Python {
             ensure!(names.iter().all(|n| valid_python(n)), "Invalid Python name");

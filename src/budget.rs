@@ -169,8 +169,16 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
                 && (plain.contains(": error:")
                     || plain.contains(": fatal error:")
                     || plain.contains("): error "));
-            let floor = if diagnostic {
+            let floor = if diagnostic || (ranked.failure_evidence && plain.starts_with("E ")) {
                 room.saturating_mul(2) / 3
+            } else if terms.is_empty()
+                && ranked.failure_evidence
+                && plain.contains("::")
+                && plain.contains(" - ")
+            {
+                // A pytest summary includes both a test ID and its operands.
+                // At small budgets keep two intact instead of three names.
+                room.saturating_sub(3) / 2
             } else {
                 16
             };

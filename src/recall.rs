@@ -364,7 +364,8 @@ fn inspect(args: &Doctor, stage: &mut &'static str) -> Result<String> {
     let languages = Language::value_variants()
         .iter()
         .filter(|&&lang| {
-            cfg!(feature = "syntax") || matches!(lang, Language::Python | Language::Markdown)
+            cfg!(feature = "syntax")
+                || matches!(lang, Language::Python | Language::Markdown | Language::Diff)
         })
         .map(|&lang| lang.as_str())
         .collect::<Vec<_>>();

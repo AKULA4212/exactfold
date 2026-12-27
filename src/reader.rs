@@ -25,7 +25,7 @@ pub(super) fn tool() -> Value {
                 "budget":{"type":"integer","minimum":budget::MIN,"maximum":MAX_TOKENS,"default":DEFAULT},
                 "rev":{"type":"string","pattern":"^[0-9a-f]{16}$"},
                 "outline":{"type":"boolean"},
-                "symbol":{"type":"string","description":"Definition or Markdown heading"},
+                "symbol":{"type":"string","description":"Definition, heading or Git path"},
                 "query":{"type":"string","description":"Case-insensitive literal"},
                 "pointer":{"type":"string","description":"JSON Pointer"},
                 "lines":{"type":"string","description":"First:last inclusive, from 1"},
@@ -109,7 +109,7 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
                 vec![]
             };
             let selection = render::Selection::parse(lang, s, &names, false)
-                .map_err(|_| anyhow::anyhow!("Cannot parse this file or name. Try query."))?;
+                .map_err(|_| anyhow::anyhow!("Cannot select this file or name. Try query."))?;
             rev_header(selection.render(s, &id, Some(limit))?.1, &id)?
         }
         "pointer" => {
