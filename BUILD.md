@@ -1,4 +1,4 @@
-# Building ExactFold 0.4.0
+# Building ExactFold 0.4.1
 
 ## Local Linux build
 
@@ -12,14 +12,14 @@ printf 'Hello, world!' | target/release/exactfold --count
 target/release/exactfold doctor
 ```
 
-The first two CLI outputs are `0.4.0` and `4`. The diagnostic checks the snapshot store in a private runtime directory. The regular build uses the host C library.
+The first two CLI outputs are `0.4.1` and `4`. The diagnostic checks the snapshot store in a private runtime directory. The regular build uses the host C library.
 
 To omit Tree-sitter and the extra language grammars, add `--no-default-features` to both Cargo commands. Python definitions, Markdown headings, Git patches, JSON, snapshots, comparisons and reports remain available. The released builds include the grammars.
 
 ## Inside the executable
 
 - `build.rs` checks the pinned `o200k_base` vocabulary and creates a read-only lookup table. `src/tokens.rs` implements the text scanner and byte-pair merges. Special token spellings are ordinary text.
-- `src/input.rs` screens text before storing it. The checks are heuristic. Keep sensitive data out.
+- `src/input.rs` screens text before storing it. A build-time Aho–Corasick table checks for required markers. The runtime keeps the Unicode checks and uses a fast path for short ASCII lines. The checks are heuristic. Keep sensitive data out.
 - `src/render.rs` compares the eligible representations including their headers. `src/budget.rs` limits partial previews. `src/rank.rs` and `src/evidence.rs` choose original lines. `src/patch.rs` keeps patch and file coordinates separate.
 - Python uses the Ruff parser, Markdown uses pulldown-cmark and the optional grammars use Tree-sitter. Source navigation never executes project code.
 - `src/storage.rs` uses bundled SQLite and compressed snapshots. `src/runner.rs` runs one explicit child command. `src/replay.rs` computes independent totals without using a snapshot database.
@@ -59,8 +59,8 @@ Two builds of each executable, including one in a fresh source and target direct
 
 | Target | Executable SHA-256 |
 |---|---|
-| x86_64 | `9ed46c71f7d794d93e4ac937f8d61072aadb0a82370c4efe46672a4a4e019927` |
-| aarch64 | `edf9cda23fce6c16e322227210b8e344f94c35c294d866f5990f913c53a6ab98` |
+| x86_64 | `7fa7e20f777352da30d0839413deaf92fe964747019a87dee535716f1cafe034` |
+| aarch64 | `46663832d514f2c5777047eea8f66e24c32261041e8d2b9217bacc431702bd5c` |
 
 ## Checks and packaging
 
@@ -75,8 +75,8 @@ python3 benchmarks/architectures.py "$amd" "$arm" --qemu /path/to/qemu-aarch64-s
 For the optional ARM library checks on an x86-64 host, set `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER` to the absolute path of `qemu-aarch64-static`. Run `cargo test --release --locked --target aarch64-unknown-linux-musl --lib --test evidence --test core --test aliases --test compact`. See [measurements](BENCHMARKS.md) for what the checks cover.
 
 ```bash
-bash dist.sh "$amd" "$arm" /path/to/RUST-COPYRIGHT.html dist-0.4.0
-python3 tests/release.py dist-0.4.0/exactfold-0.4.0-linux-x86_64.tar.gz
+bash dist.sh "$amd" "$arm" /path/to/RUST-COPYRIGHT.html dist-0.4.1
+python3 tests/release.py dist-0.4.1/exactfold-0.4.1-linux-x86_64.tar.gz
 ```
 
 Use verified local builds. `dist.sh` checks the target headers with `readelf` and runs the native executable to generate the interactive demo. Supply the Rust standard-library copyright notices for the same toolchain as the third argument and a **new** output directory. The released copy appears as `RUST-COPYRIGHT.html`. [THIRD_PARTY.txt](THIRD_PARTY.txt) covers the other bundled notices.

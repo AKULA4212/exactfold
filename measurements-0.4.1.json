@@ -1,0 +1,913 @@
+{
+  "release": "0.4.1",
+  "text_tokens": "o200k_base",
+  "architecture": "Linux x86_64",
+  "executables_sha256": {
+    "x86_64": "7fa7e20f777352da30d0839413deaf92fe964747019a87dee535716f1cafe034",
+    "aarch64": "46663832d514f2c5777047eea8f66e24c32261041e8d2b9217bacc431702bd5c"
+  },
+  "fresh_process": {
+    "version_order": [
+      "0.3.0",
+      "0.4.0",
+      "0.4.1"
+    ],
+    "trials": {
+      "count": [
+        {
+          "mean_cpu_ms": 0.9415,
+          "n": 180,
+          "p50_ms": 0.9642,
+          "p95_ms": 1.1767
+        },
+        {
+          "mean_cpu_ms": 1.3236,
+          "n": 180,
+          "p50_ms": 1.3305,
+          "p95_ms": 1.5546
+        },
+        {
+          "mean_cpu_ms": 0.8364,
+          "n": 180,
+          "p50_ms": 0.8644,
+          "p95_ms": 1.0587
+        }
+      ],
+      "full_get": [
+        {
+          "mean_cpu_ms": 1.432,
+          "n": 180,
+          "p50_ms": 1.4689,
+          "p95_ms": 1.7383
+        },
+        {
+          "mean_cpu_ms": 2.2226,
+          "n": 180,
+          "p50_ms": 2.2554,
+          "p95_ms": 2.5792
+        },
+        {
+          "mean_cpu_ms": 1.6956,
+          "n": 180,
+          "p50_ms": 1.7515,
+          "p95_ms": 1.9844
+        }
+      ],
+      "preview": [
+        {
+          "mean_cpu_ms": 10.888,
+          "n": 180,
+          "p50_ms": 10.9429,
+          "p95_ms": 11.9576
+        },
+        {
+          "mean_cpu_ms": 7.9241,
+          "n": 180,
+          "p50_ms": 8.0167,
+          "p95_ms": 8.7287
+        },
+        {
+          "mean_cpu_ms": 7.286,
+          "n": 180,
+          "p50_ms": 7.3656,
+          "p95_ms": 8.0134
+        }
+      ],
+      "python_definition": [
+        {
+          "mean_cpu_ms": 11.8615,
+          "n": 180,
+          "p50_ms": 11.8438,
+          "p95_ms": 12.819
+        },
+        {
+          "mean_cpu_ms": 4.4125,
+          "n": 180,
+          "p50_ms": 4.4343,
+          "p95_ms": 5.0867
+        },
+        {
+          "mean_cpu_ms": 3.6555,
+          "n": 180,
+          "p50_ms": 3.6958,
+          "p95_ms": 4.1556
+        }
+      ],
+      "rust_source": [
+        {
+          "mean_cpu_ms": 3.2158,
+          "n": 180,
+          "p50_ms": 3.2351,
+          "p95_ms": 3.6567
+        },
+        {
+          "mean_cpu_ms": 2.8043,
+          "n": 180,
+          "p50_ms": 2.8568,
+          "p95_ms": 3.1705
+        },
+        {
+          "mean_cpu_ms": 2.2782,
+          "n": 180,
+          "p50_ms": 2.3328,
+          "p95_ms": 2.6063
+        }
+      ],
+      "short": [
+        {
+          "mean_cpu_ms": 0.976,
+          "n": 180,
+          "p50_ms": 0.9733,
+          "p95_ms": 1.202
+        },
+        {
+          "mean_cpu_ms": 1.0915,
+          "n": 180,
+          "p50_ms": 1.1121,
+          "p95_ms": 1.3253
+        },
+        {
+          "mean_cpu_ms": 0.7923,
+          "n": 180,
+          "p50_ms": 0.7962,
+          "p95_ms": 0.9824
+        }
+      ],
+      "unchanged": [
+        {
+          "mean_cpu_ms": 2.2444,
+          "n": 180,
+          "p50_ms": 2.298,
+          "p95_ms": 2.5939
+        },
+        {
+          "mean_cpu_ms": 2.5556,
+          "n": 180,
+          "p50_ms": 2.5879,
+          "p95_ms": 2.9356
+        },
+        {
+          "mean_cpu_ms": 2.0077,
+          "n": 180,
+          "p50_ms": 2.0729,
+          "p95_ms": 2.302
+        }
+      ],
+      "version": [
+        {
+          "mean_cpu_ms": 0.3082,
+          "n": 180,
+          "p50_ms": 0.328,
+          "p95_ms": 0.4224
+        },
+        {
+          "mean_cpu_ms": 0.3864,
+          "n": 180,
+          "p50_ms": 0.3973,
+          "p95_ms": 0.5233
+        },
+        {
+          "mean_cpu_ms": 0.3341,
+          "n": 180,
+          "p50_ms": 0.3481,
+          "p95_ms": 0.4453
+        }
+      ]
+    }
+  },
+  "independent_outputs": {
+    "assumptions": {
+      "full_restore_rate": 0.1,
+      "include_cost_report": false,
+      "large_only_knows_input_size": true,
+      "pipe_suffix": true,
+      "recent": false
+    },
+    "budget": 400,
+    "encoding": "o200k_base",
+    "inputs": 6212,
+    "rows": 6212,
+    "skipped": {
+      "empty": 0,
+      "incomplete_or_unknown": 0,
+      "malformed": 0,
+      "other": 0,
+      "oversized": 0,
+      "rejected": 0
+    },
+    "source": 4307060,
+    "sweep": [
+      {
+        "budget": 80,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 88.87428081428206,
+            "calls": 6212,
+            "changed": 5083,
+            "full_restore_tokens": 4337023,
+            "net": 3854498,
+            "net_at_10_percent": 3420795.7,
+            "partial": 5082,
+            "pipe_tokens": 43484,
+            "shown": 409078,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 89.05650258253185,
+            "calls": 5083,
+            "changed": 5083,
+            "full_restore_tokens": 4337023,
+            "net": 3862401,
+            "net_at_10_percent": 3428698.7,
+            "partial": 5082,
+            "pipe_tokens": 35581,
+            "shown": 409078,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 120,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 85.18509039953264,
+            "calls": 6212,
+            "changed": 4739,
+            "full_restore_tokens": 4298197,
+            "net": 3661423,
+            "net_at_10_percent": 3231603.3,
+            "partial": 4731,
+            "pipe_tokens": 43484,
+            "shown": 602153,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 85.42676423617704,
+            "calls": 4738,
+            "changed": 4738,
+            "full_restore_tokens": 4298064,
+            "net": 3671697,
+            "net_at_10_percent": 3241890.6,
+            "partial": 4731,
+            "pipe_tokens": 33166,
+            "shown": 602197,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 240,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 76.1129517563136,
+            "calls": 6212,
+            "changed": 3927,
+            "full_restore_tokens": 4141060,
+            "net": 3151883,
+            "net_at_10_percent": 2737777.0,
+            "partial": 3851,
+            "pipe_tokens": 43484,
+            "shown": 1111693,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 76.57664759564929,
+            "calls": 3900,
+            "changed": 3900,
+            "full_restore_tokens": 4135420,
+            "net": 3166766,
+            "net_at_10_percent": 2753224.0,
+            "partial": 3851,
+            "pipe_tokens": 27300,
+            "shown": 1112994,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 400,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 67.90090886613739,
+            "calls": 6212,
+            "changed": 3078,
+            "full_restore_tokens": 3862505,
+            "net": 2622676,
+            "net_at_10_percent": 2236425.5,
+            "partial": 2875,
+            "pipe_tokens": 43484,
+            "shown": 1640900,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 69.05429111703461,
+            "calls": 2935,
+            "changed": 2935,
+            "full_restore_tokens": 3818691,
+            "net": 2636970,
+            "net_at_10_percent": 2255100.9,
+            "partial": 2875,
+            "pipe_tokens": 20545,
+            "shown": 1649545,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 800,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 53.61526035922519,
+            "calls": 6212,
+            "changed": 2062,
+            "full_restore_tokens": 3270539,
+            "net": 1753508,
+            "net_at_10_percent": 1426454.1,
+            "partial": 1566,
+            "pipe_tokens": 43484,
+            "shown": 2510068,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 57.007629195462215,
+            "calls": 1654,
+            "changed": 1654,
+            "full_restore_tokens": 3065723,
+            "net": 1747696,
+            "net_at_10_percent": 1441123.7,
+            "partial": 1566,
+            "pipe_tokens": 11578,
+            "shown": 2547786,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 1600,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 36.97955735849553,
+            "calls": 6212,
+            "changed": 1340,
+            "full_restore_tokens": 2431584,
+            "net": 899189,
+            "net_at_10_percent": 656030.6,
+            "partial": 656,
+            "pipe_tokens": 49696,
+            "shown": 3358175,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 44.09456221772692,
+            "calls": 690,
+            "changed": 690,
+            "full_restore_tokens": 1957103,
+            "net": 862976,
+            "net_at_10_percent": 667265.7,
+            "partial": 656,
+            "pipe_tokens": 5520,
+            "shown": 3438564,
+            "view": "large only"
+          }
+        ]
+      },
+      {
+        "budget": 3200,
+        "views": [
+          {
+            "break_even_full_restore_percent": 14.32623832100137,
+            "calls": 6212,
+            "changed": 773,
+            "full_restore_tokens": 806576,
+            "net": 115552,
+            "net_at_10_percent": 34894.399999999994,
+            "partial": 0,
+            "pipe_tokens": 18636,
+            "shown": 4172872,
+            "view": "ordinary"
+          },
+          {
+            "break_even_full_restore_percent": 19.089126023693613,
+            "calls": 6212,
+            "changed": 926,
+            "full_restore_tokens": 1476516,
+            "net": 281854,
+            "net_at_10_percent": 134202.4,
+            "partial": 167,
+            "pipe_tokens": 49696,
+            "shown": 3975510,
+            "view": "capped"
+          },
+          {
+            "break_even_full_restore_percent": 27.47001713306682,
+            "calls": 178,
+            "changed": 178,
+            "full_restore_tokens": 780946,
+            "net": 214526,
+            "net_at_10_percent": 136431.4,
+            "partial": 167,
+            "pipe_tokens": 1424,
+            "shown": 4091110,
+            "view": "large only"
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "break_even_full_restore_percent": 14.32623832100137,
+        "calls": 6212,
+        "changed": 773,
+        "full_restore_tokens": 806576,
+        "net": 115552,
+        "net_at_10_percent": 34894.399999999994,
+        "partial": 0,
+        "pipe_tokens": 18636,
+        "shown": 4172872,
+        "view": "ordinary"
+      },
+      {
+        "break_even_full_restore_percent": 67.90090886613739,
+        "calls": 6212,
+        "changed": 3078,
+        "full_restore_tokens": 3862505,
+        "net": 2622676,
+        "net_at_10_percent": 2236425.5,
+        "partial": 2875,
+        "pipe_tokens": 43484,
+        "shown": 1640900,
+        "view": "capped"
+      },
+      {
+        "break_even_full_restore_percent": 69.05429111703461,
+        "calls": 2935,
+        "changed": 2935,
+        "full_restore_tokens": 3818691,
+        "net": 2636970,
+        "net_at_10_percent": 2255100.9,
+        "partial": 2875,
+        "pipe_tokens": 20545,
+        "shown": 1649545,
+        "view": "large only"
+      }
+    ]
+  },
+  "git": {
+    "requests_ripgrep_express": {
+      "changes": {
+        "binary_or_large": 1,
+        "cheaper_than_source": 252,
+        "cheaper_than_zero": 249,
+        "edits": 6519,
+        "excluded_by_guard": 26,
+        "files": 569,
+        "hits": 467,
+        "no_targets": 21,
+        "patches": 252,
+        "pipe": 1260,
+        "revisions": 300,
+        "shown": 113376,
+        "source": 179169,
+        "total": 114636,
+        "under400": 196,
+        "under800": 222,
+        "zero": 140028
+      },
+      "readback": {
+        "budgets": {
+          "80": [
+            {
+              "first": 20883,
+              "hits": 54,
+              "misses": 214,
+              "partial": 251,
+              "pipe": 1764,
+              "read_after_preview": 203273,
+              "read_on_miss": 181215,
+              "shown": 19119
+            },
+            {
+              "first": 20206,
+              "hits": 165,
+              "misses": 171,
+              "partial": 251,
+              "pipe": 1764,
+              "read_after_preview": 202596,
+              "read_on_miss": 172215,
+              "shown": 18442
+            }
+          ],
+          "120": [
+            {
+              "first": 30618,
+              "hits": 180,
+              "misses": 130,
+              "partial": 243,
+              "pipe": 1764,
+              "read_after_preview": 212034,
+              "read_on_miss": 160413,
+              "shown": 28854
+            },
+            {
+              "first": 29060,
+              "hits": 278,
+              "misses": 80,
+              "partial": 243,
+              "pipe": 1764,
+              "read_after_preview": 210476,
+              "read_on_miss": 142459,
+              "shown": 27296
+            }
+          ],
+          "240": [
+            {
+              "first": 55673,
+              "hits": 279,
+              "misses": 69,
+              "partial": 157,
+              "pipe": 1764,
+              "read_after_preview": 219977,
+              "read_on_miss": 161829,
+              "shown": 53909
+            },
+            {
+              "first": 51752,
+              "hits": 381,
+              "misses": 26,
+              "partial": 157,
+              "pipe": 1764,
+              "read_after_preview": 216056,
+              "read_on_miss": 121707,
+              "shown": 49988
+            }
+          ],
+          "400": [
+            {
+              "first": 76531,
+              "hits": 336,
+              "misses": 38,
+              "partial": 106,
+              "pipe": 1764,
+              "read_after_preview": 224187,
+              "read_on_miss": 156920,
+              "shown": 74767
+            },
+            {
+              "first": 72228,
+              "hits": 428,
+              "misses": 10,
+              "partial": 106,
+              "pipe": 1764,
+              "read_after_preview": 219884,
+              "read_on_miss": 121188,
+              "shown": 70464
+            }
+          ],
+          "800": [
+            {
+              "first": 103603,
+              "hits": 398,
+              "misses": 20,
+              "partial": 46,
+              "pipe": 1764,
+              "read_after_preview": 217300,
+              "read_on_miss": 169903,
+              "shown": 101839
+            },
+            {
+              "first": 100434,
+              "hits": 456,
+              "misses": 2,
+              "partial": 46,
+              "pipe": 1764,
+              "read_after_preview": 214131,
+              "read_on_miss": 129827,
+              "shown": 98670
+            }
+          ],
+          "1600": [
+            {
+              "first": 130540,
+              "hits": 431,
+              "misses": 7,
+              "partial": 23,
+              "pipe": 2016,
+              "read_after_preview": 216244,
+              "read_on_miss": 175639,
+              "shown": 128524
+            },
+            {
+              "first": 125687,
+              "hits": 462,
+              "misses": 1,
+              "partial": 23,
+              "pipe": 2016,
+              "read_after_preview": 211391,
+              "read_on_miss": 146376,
+              "shown": 123671
+            }
+          ],
+          "3200": [
+            {
+              "first": 149344,
+              "hits": 452,
+              "misses": 4,
+              "partial": 7,
+              "pipe": 2016,
+              "read_after_preview": 200026,
+              "read_on_miss": 185751,
+              "shown": 147328
+            },
+            {
+              "first": 148577,
+              "hits": 467,
+              "misses": 0,
+              "partial": 7,
+              "pipe": 2016,
+              "read_after_preview": 199259,
+              "read_on_miss": 148577,
+              "shown": 146561
+            }
+          ]
+        },
+        "summary": {
+          "binary_or_large": 1,
+          "excluded_by_guard": 26,
+          "no_targets": 21,
+          "original": 179169,
+          "patches": 252,
+          "revisions": 300,
+          "targets": 467,
+          "zero_context": 140028,
+          "zero_hits": 467
+        }
+      }
+    },
+    "axios": {
+      "changes": {
+        "binary_or_large": 15,
+        "cheaper_than_source": 68,
+        "cheaper_than_zero": 68,
+        "edits": 2401,
+        "excluded_by_guard": 8,
+        "files": 117,
+        "hits": 108,
+        "no_targets": 9,
+        "patches": 68,
+        "pipe": 340,
+        "revisions": 100,
+        "shown": 40316,
+        "source": 53936,
+        "total": 40656,
+        "under400": 48,
+        "under800": 56,
+        "zero": 46039
+      },
+      "readback": {
+        "budgets": {
+          "80": [
+            {
+              "first": 5592,
+              "hits": 19,
+              "misses": 52,
+              "partial": 68,
+              "pipe": 476,
+              "read_after_preview": 60421,
+              "read_on_miss": 45899,
+              "shown": 5116
+            },
+            {
+              "first": 5552,
+              "hits": 42,
+              "misses": 39,
+              "partial": 68,
+              "pipe": 476,
+              "read_after_preview": 60381,
+              "read_on_miss": 41441,
+              "shown": 5076
+            }
+          ],
+          "120": [
+            {
+              "first": 8355,
+              "hits": 44,
+              "misses": 32,
+              "partial": 66,
+              "pipe": 476,
+              "read_after_preview": 62921,
+              "read_on_miss": 39038,
+              "shown": 7879
+            },
+            {
+              "first": 7779,
+              "hits": 68,
+              "misses": 22,
+              "partial": 66,
+              "pipe": 476,
+              "read_after_preview": 62345,
+              "read_on_miss": 34978,
+              "shown": 7303
+            }
+          ],
+          "240": [
+            {
+              "first": 14737,
+              "hits": 63,
+              "misses": 19,
+              "partial": 43,
+              "pipe": 476,
+              "read_after_preview": 65145,
+              "read_on_miss": 38406,
+              "shown": 14261
+            },
+            {
+              "first": 14157,
+              "hits": 93,
+              "misses": 8,
+              "partial": 43,
+              "pipe": 476,
+              "read_after_preview": 64565,
+              "read_on_miss": 27802,
+              "shown": 13681
+            }
+          ],
+          "400": [
+            {
+              "first": 20774,
+              "hits": 74,
+              "misses": 13,
+              "partial": 35,
+              "pipe": 476,
+              "read_after_preview": 68586,
+              "read_on_miss": 41495,
+              "shown": 20298
+            },
+            {
+              "first": 19745,
+              "hits": 102,
+              "misses": 4,
+              "partial": 34,
+              "pipe": 476,
+              "read_after_preview": 67091,
+              "read_on_miss": 29399,
+              "shown": 19269
+            }
+          ],
+          "800": [
+            {
+              "first": 30541,
+              "hits": 99,
+              "misses": 3,
+              "partial": 16,
+              "pipe": 476,
+              "read_after_preview": 67172,
+              "read_on_miss": 40674,
+              "shown": 30065
+            },
+            {
+              "first": 29599,
+              "hits": 108,
+              "misses": 0,
+              "partial": 16,
+              "pipe": 476,
+              "read_after_preview": 66230,
+              "read_on_miss": 29599,
+              "shown": 29123
+            }
+          ],
+          "1600": [
+            {
+              "first": 39867,
+              "hits": 102,
+              "misses": 1,
+              "partial": 9,
+              "pipe": 544,
+              "read_after_preview": 68971,
+              "read_on_miss": 45541,
+              "shown": 39323
+            },
+            {
+              "first": 39048,
+              "hits": 108,
+              "misses": 0,
+              "partial": 9,
+              "pipe": 544,
+              "read_after_preview": 68152,
+              "read_on_miss": 39048,
+              "shown": 38504
+            }
+          ],
+          "3200": [
+            {
+              "first": 50080,
+              "hits": 106,
+              "misses": 1,
+              "partial": 5,
+              "pipe": 544,
+              "read_after_preview": 70053,
+              "read_on_miss": 55754,
+              "shown": 49536
+            },
+            {
+              "first": 49753,
+              "hits": 108,
+              "misses": 0,
+              "partial": 5,
+              "pipe": 544,
+              "read_after_preview": 69726,
+              "read_on_miss": 49753,
+              "shown": 49209
+            }
+          ]
+        },
+        "summary": {
+          "binary_or_large": 15,
+          "excluded_by_guard": 8,
+          "no_targets": 9,
+          "original": 53936,
+          "patches": 68,
+          "revisions": 100,
+          "targets": 108,
+          "zero_context": 46039,
+          "zero_hits": 108
+        }
+      }
+    },
+    "readback_order": [
+      "0.3.0",
+      "0.4.1"
+    ]
+  }
+}

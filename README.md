@@ -30,18 +30,18 @@ seq 1 800 | sed '400s/.*/changed/' | exactfold -k example
 
 The first command saves the baseline and prints a short receipt. Its tokens are separate from the 63 above. The example uses generated data. Try `exactfold get @example 398:402` for the changed line and its neighbors or `exactfold get 436ae9782c812a87 400:400` for the old line. Plain `get ID` returns the exact bytes while the snapshot is retained.
 
-**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.4.0/exactfold-0.4.0-demo.html) and open it locally, or run these after installation.
+**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.4.1/exactfold-0.4.1-demo.html) and open it locally, or run these after installation.
 
 ```bash
 exactfold cost --demo
-exactfold cost --demo --html > costs.html
+exactfold cost --demo --sweep --html > costs.html
 ```
 
-Move the slider in the HTML report to see how full readbacks affect savings. A short input often costs more to pipe than to read directly. For your own data, try `exactfold cost -q timeout server.log`. You can also [measure a JSONL file](benchmarks/README.md#profile-local-outputs-without-writing-a-snapshot) with `cost --replay`.
+Choose a cap in the report, then move the slider to see how often you can reopen originals before savings disappear. The demo uses 11 generated logs with `--sweep`, one without it. Try `exactfold cost --sweep -b 600 server.log` for one local file. A short input often costs more to pipe than to read directly. For your own data, try `exactfold cost -q timeout server.log`. You can also [measure a JSONL file](benchmarks/README.md#profile-local-outputs-without-writing-a-snapshot) with `cost --replay`.
 
 ## Install
 
-Download a [0.4.0 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.4.0). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
+Download a [0.4.1 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.4.1). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
 
 ```bash
 (
@@ -51,8 +51,8 @@ Download a [0.4.0 release archive and checksums](https://github.com/AKULA4212/ex
     *) echo "Use a source build on this architecture." >&2; exit 1 ;;
   esac
   cd "$(mktemp -d)"
-  base=https://github.com/AKULA4212/exactfold/releases/download/v0.4.0
-  name=exactfold-0.4.0-linux-$arch
+  base=https://github.com/AKULA4212/exactfold/releases/download/v0.4.1
+  name=exactfold-0.4.1-linux-$arch
   curl -fsSLO "$base/$name.tar.gz"
   curl -fsSLO "$base/SHA256SUMS"
   sha256sum --check --strict --ignore-missing SHA256SUMS
@@ -62,10 +62,10 @@ Download a [0.4.0 release archive and checksums](https://github.com/AKULA4212/ex
 )
 ```
 
-Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.4.0`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
+Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.4.1`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.4.0/install.sh" --rollback
+bash "$HOME/.local/share/exactfold/releases/0.4.1/install.sh" --rollback
 ```
 
 On a first install, rollback removes only the launcher. Versioned files remain. The executable also runs directly from the extracted archive.
@@ -104,6 +104,19 @@ exactfold get last -s src/main.rs
 
 Use these commands with an actual change to that path. The path selects a section of the **saved patch**. In the preview, `L12:34` addresses patch lines for `get ID 12:34`. The prefixes `-8|` and `+9|` identify lines in the old and new **files**. If the path is already known, `git diff -- src/main.rs` can be cheaper.
 
+### See every changed line
+
+```bash
+git diff --no-color | exactfold --changes
+exactfold get last --changes
+```
+
+Run the first command on a nonempty text patch. The second reopens that view from the saved patch without touching the checkout. Use `get ID` with the printed ID to see the full patch. Keep that ID if other commands might change `last`.
+
+`--changes` keeps every added and removed row of a supported patch, including blank edits and missing-newline markers. `@@ -16 +18` gives the first old and new line numbers of a block. A one-sided block shows only its own coordinate. Unchanged context, hunk headings and index hashes are omitted. Use this view for review only. A binary or unrecognized patch fails explicitly. Adding `-b N` permits a partial `[preview …]`.
+
+On 252 public patches this kept **6,519 of 6,519 changed rows** at **36% fewer tokens** than Git with three context lines, including the pipe suffix. [See the checks and trade-offs](BENCHMARKS.md).
+
 ### Ask a follow-up without rerunning anything
 
 | Goal | Example |
@@ -124,7 +137,7 @@ Replace `ID` with the printed ID and use names you saved earlier for `@before` a
 
 ## What counts as a saving?
 
-On a local replay of 6,212 mixed tool results, ordinary output shrank by **4.46%**. With `-b 400`, output shrank by **62.17%** and some views were incomplete. Including modeled pipeline commands and a full retrieval on 10% of changed views reduced those estimates to **1.56%** and **52.11%** respectively. These numbers measure `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
+On a local replay of 6,212 mixed tool results with session history in 0.4.0, ordinary output shrank by **4.46%**. With `-b 400`, output shrank by **62.17%** and some views were incomplete. Including modeled pipeline commands and a full retrieval on 10% of changed views reduced those estimates to **1.56%** and **52.11%** respectively. These numbers measure `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
 
 | Check on the same inputs | 0.3.0 | 0.4.0 |
 |---|---:|---:|
