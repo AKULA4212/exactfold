@@ -52,4 +52,104 @@ fn main() {
     )
     .unwrap();
     fs::write(out.join("vocabulary"), entries).unwrap();
+    marker_table(&out);
+}
+
+// CLI commands run in fresh processes. Build the ASCII prefilter once,
+// keeping every overlapping match, including --password and its suffix.
+// Only the cheap necessary conditions use this table. The authoritative
+// Unicode patterns and structural checks still run in input.rs.
+fn marker_table(out: &std::path::Path) {
+    use aho_corasick::{Anchored, automaton::Automaton, dfa::DFA};
+    use std::collections::HashMap;
+    const FIELDS: &[&str] = &[
+        "authorization",
+        "password",
+        "apikey",
+        "api_key",
+        "api-key",
+        "accesskey",
+        "access_key",
+        "access-key",
+        "secret",
+        "_token",
+        "-token",
+        "accesstoken",
+        "refreshtoken",
+        "githubtoken",
+        "gitlabtoken",
+        "npmtoken",
+        "hftoken",
+        "slacktoken",
+        "discordtoken",
+        "bottoken",
+        "authtoken",
+        "sessiontoken",
+        "bearertoken",
+        "cookie",
+    ];
+    const FLAGS: &[&str] = &[
+        "--password",
+        "--api-key",
+        "--access-token",
+        "--client-secret",
+        "--auth-token",
+        "--token",
+    ];
+    const PROVIDER: &[&str] = &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+    const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t"];
+    let groups = [FIELDS, FLAGS, PROVIDER, FIXED];
+    let machine = DFA::builder()
+        .ascii_case_insensitive(true)
+        .build(groups.into_iter().flatten())
+        .unwrap();
+    let tags: Vec<u16> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(i, set)| std::iter::repeat_n(1 << (9 + i), set.len()))
+        .collect();
+    let start = machine.start_state(Anchored::No).unwrap();
+    let mut keys = HashMap::from([(start, 0u16)]);
+    let mut states = vec![start];
+    let mut columns = vec![[0u16; 512]; 256];
+    let mut row = 0;
+    while row < states.len() {
+        for byte in u8::MIN..=u8::MAX {
+            let next = machine.next_state(Anchored::No, states[row], byte);
+            let id = *keys.entry(next).or_insert_with(|| {
+                assert!(states.len() < 512, "widen marker state indices");
+                states.push(next);
+                (states.len() - 1) as u16
+            });
+            let mut cell = id;
+            if machine.is_match(next) {
+                for n in 0..machine.match_len(next) {
+                    cell |= tags[machine.match_pattern(next, n).as_usize()];
+                }
+            }
+            columns[byte as usize][row] = cell;
+        }
+        row += 1;
+    }
+    // Merge byte columns only when all their transitions and tags agree.
+    // Using insertion order makes this independent of randomized map keys.
+    let mut used = HashMap::new();
+    let mut classes = [0u8; 256];
+    let mut next = vec![[0u16; 32]; 512];
+    for (byte, column) in columns.into_iter().enumerate() {
+        let index = used.len();
+        let k = *used.entry(column).or_insert(index);
+        assert!(k < 32, "widen marker alphabet indices");
+        classes[byte] = k as u8;
+        for (row, value) in column.into_iter().enumerate() {
+            next[row][k] = value;
+        }
+    }
+    fs::write(
+        out.join("markers.rs"),
+        format!(
+            "static CLASS: [u8; 256] = {classes:?};\nstatic NEXT: [[u16; 32]; 512] = {next:?};\n"
+        ),
+    )
+    .unwrap();
 }
