@@ -128,7 +128,7 @@ Run the first command on a nonempty text patch. The second reopens that view fro
 
 `--changes` keeps every added and removed row of a supported patch, including blank edits and missing-newline markers. `@@ -16 +18` gives the first old and new line numbers of a block. A one-sided block shows only its own coordinate. Unchanged context, hunk headings and index hashes are omitted. Use this view for review only. A binary or unrecognized patch fails explicitly. Adding `-b N` permits a partial `[preview …]`.
 
-On 252 public patches this kept **6,519 of 6,519 changed rows** at **36% fewer tokens** than Git with three context lines, including the pipe suffix. [See the checks and trade-offs](BENCHMARKS.md).
+Across ten projects, this kept **38,624 of 38,624 changed rows** in 868 eligible patches. With the pipe suffix it used **27.1% fewer tokens** than Git with three context lines and 12.4% fewer than Git with zero. We excluded 132 of the 1,000 comparisons. On 33 patches `git diff -U0` was as cheap or cheaper. [Check each project and the exclusions](benchmarks/README.md#check-ten-projects).
 
 ### Ask a follow-up without rerunning anything
 

@@ -17,6 +17,10 @@ In the first group the savings were 36.0% against Git with three context lines a
 
 This is a review view. It omits unchanged code, hunk headings and index hashes. For a patch to apply or for surrounding logic, read the original. These are selected text patches. From 300 revisions in the first group we excluded 1 binary or large patch, 21 without qualifying targets and 26 rejected by input checks. For Axios the corresponding exclusions from 100 revisions were 15, 9 and 8. See the [selection rule](benchmarks/README.md#historical-patches).
 
+### Additional projects tested after release
+
+The [ten-project check](benchmarks/README.md#check-ten-projects) includes the four histories above. The published executable retained all 38,624 edited rows in the 868 eligible patches from 1,000 comparisons. With the pipe suffix it cost 718,538 tokens versus 985,032 for Git with three context lines and 820,477 with zero. See the linked table for exclusions, exact commits and per-project results.
+
 ## What if a preview misses something?
 
 The 252 patches contain 467 target files with a distinctive changed line. A hit means the view contains a path and at least one such full line. A single patch may miss several targets. All totals include the pipe. A full read adds both `exactfold get ID` and the entire patch once.
