@@ -9,6 +9,7 @@ import argparse
 import collections
 import functools
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -18,6 +19,27 @@ import _exactfold_budget as budget
 import _exactfold_diff as diff
 import _exactfold_formats as formats
 import exactfold as ref
+
+# 0.4 keeps test summaries visible but no longer labels an empty
+# counter as an alert. Use the reference's injectable predicate to check
+# every preview under the new rule. Also run the old rule and report how
+# many results actually changed. The original Python CLI remains untouched.
+_EMPTY_COUNTER = re.compile(
+    r"(?<![\w.])(?:"
+    r"(?:0|no)[ \t]+(?:errors?|failures?|failed|exceptions?|warnings?|timeouts?)"
+    r"|(?:errors?|failures?|failed|exceptions?|warnings?|timeouts?)[ \t]*[:=][ \t]*0"
+    r")(?!\w|\.\d)",
+    re.IGNORECASE,
+)
+
+
+class NonemptyCounters:
+    def __init__(self, base):
+        self.base = base
+
+    def search(self, text):
+        line = _EMPTY_COUNTER.sub(lambda m: " " * len(m[0]), text)
+        return self.base.search(line)
 
 
 def as_json(obj):
@@ -65,6 +87,12 @@ def main():
             if name == "json_candidates":
                 result = list(result)
             native = candidate(*a, **kw)
+            if name == "preview" and _EMPTY_COUNTER.search(a[0]):
+                alternate = (*a[:4], NonemptyCounters(a[4]), *a[5:])
+                expected = original(*alternate, **kw)
+                if expected != result:
+                    counts["new_zero_counter_policy"] += 1
+                result = expected
             same(result, native, name)
             return iter(result) if name == "json_candidates" else result
 
@@ -177,6 +205,37 @@ def main():
 
     run = subprocess.run
 
+    def expected_stats(raw):
+        # Extend only the reference report. Derive the new fields from the
+        # old CLI's per-mode input ledger and compare the entire byte string.
+        if raw.startswith(b"{"):
+            report = json.loads(raw)
+            total = report["totals"]
+            credit = sum(
+                mode["source"]
+                for name, mode in report["modes"].items()
+                if name in {"save", "baseline"}
+            )
+            total["checkpoint_source"] = credit
+            total["delta_without_checkpoint_credit"] = total["delta"] - credit
+            return (json.dumps(report, sort_keys=True) + "\n").encode()
+        credit = sum(
+            int(v)
+            for v in re.findall(
+                rb"^(?:save|baseline) \d+ (\d+) \d+$", raw, re.MULTILINE
+            )
+        )
+        line = re.search(
+            rb"^Full input minus emitted text: (-?\d+) .*\n", raw, re.MULTILINE
+        )
+        if not line:
+            raise AssertionError("Unexpected reference ledger")
+        adjusted = int(line[1]) - credit
+        extra = (
+            f"Excluding save and baseline inputs, including their receipts: {adjusted} tokens.\n"
+        ).encode()
+        return raw[: line.end()] + extra + raw[line.end() :]
+
     def paired(cmd, *a, **kw):
         output = run(cmd, *a, **kw)
         if list(cmd[:2]) != [sys.executable, ref.__file__]:
@@ -199,7 +258,11 @@ def main():
                 raise AssertionError("offline behavior")
             counts["embedded_vocabulary"] += 1
         else:
-            if (output.returncode, output.stdout) != (second.returncode, second.stdout):
+            expected = output.stdout
+            if cmd[2:3] == ["stats"] and output.returncode == 0:
+                expected = expected_stats(expected)
+                counts["checkpoint_reports"] += 1
+            if (output.returncode, expected) != (second.returncode, second.stdout):
                 raise AssertionError("CLI output or status mismatch")
             counts["paired_cli"] += 1
         return output
