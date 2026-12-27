@@ -57,7 +57,7 @@ impl<'a> View<'a> {
     }
 }
 
-/// A changed pack item explicitly asks for a comparison, including for
+/// A changed pack item or a snapshot comparison asks for a diff even for
 /// very short files. Try full changes first, then let the pack share space.
 pub fn full_comparison(
     s: &str,

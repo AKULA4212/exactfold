@@ -4,7 +4,7 @@ use super::{scoped_key, session, valid_id, with_store};
 use anyhow::{Result, ensure};
 use clap::{Parser, ValueEnum};
 use exactfold::{
-    budget, count, input, quote,
+    budget, count, input, quote, render,
     storage::{self, MAX_SNAPSHOTS, MISSING, Store, digest},
     text,
 };
@@ -22,6 +22,46 @@ pub(super) fn resolve(db: &Store, address: &str) -> Result<String> {
     value
         .filter(|x| valid_id(x))
         .ok_or_else(|| anyhow::anyhow!(MISSING))
+}
+
+/// Both sides are already snapshots. Bill just the read. Do not refresh
+/// timestamps, advance a label, or re-enter the recent-output history.
+pub(super) fn compare(
+    db: &Store,
+    id: &str,
+    data: &str,
+    base: &str,
+    context: usize,
+    cap: Option<usize>,
+) -> Result<String> {
+    let old = resolve(db, base)?;
+    let limit = cap.unwrap_or(usize::MAX);
+    let output = if old == id {
+        storage::unchanged(id)
+    } else {
+        let before = db.require(&old)?;
+        let full = render::full_comparison(data, id, &before, &old, context, limit);
+        if let Some(diff) =
+            full.or_else(|| render::tighter_diff(data, id, &before, &old, context, limit))
+        {
+            diff
+        } else {
+            budget::preview(
+                data,
+                id,
+                limit,
+                budget::Options {
+                    old: Some((&old, &before)),
+                    context,
+                    ..Default::default()
+                },
+            )?
+        }
+    };
+    let shown = count(&output);
+    ensure!(shown <= limit, "Comparison exceeds budget");
+    db.record("read/diff", 0, shown)?;
+    Ok(output)
 }
 
 #[derive(Parser)]

@@ -33,8 +33,8 @@ struct Run {
     /// Store the first successful result and emit only a receipt.
     #[arg(long, group = "mode", value_name = "KEY")]
     baseline: Option<String>,
-    /// Compare against a retained snapshot.
-    #[arg(long, group = "mode", value_name = "ID")]
+    /// Compare against an ID, last or @KEY resolved before starting the child.
+    #[arg(long, group = "mode", value_name = "REF")]
     against: Option<String>,
     /// Select lines on success. A failure bypasses this filter.
     #[arg(short = 'q', group = "mode", value_name = "TEXT")]
@@ -160,7 +160,7 @@ fn failure(raw: &str, label: &str, limit: Option<usize>) -> Result<Pending> {
 pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
     let cmd = Run::parse_from(env::args_os().skip(1));
     ensure!(!cmd.command[0].is_empty(), "empty program name");
-    let args = Args {
+    let mut args = Args {
         file: "-".into(),
         budget: cmd.budget,
         independent: cmd.independent,
@@ -180,11 +180,14 @@ pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
     *code = 125;
     // Fail before side effects if the snapshot store is unusable, and hold
     // neither the database lock nor a database descriptor while the child runs.
-    if let Some(id) = &args.against {
-        with_store(|db, _| {
-            db.require(id)?;
-            Ok(String::new())
-        })?;
+    if let Some(base) = args.against.take() {
+        // A child (or another writer) can change a label. Pin its current
+        // content ID before launch so a later lookup cannot change the base.
+        args.against = Some(with_store(|db, _| {
+            let id = super::recall::resolve(db, &base)?;
+            db.require(&id)?;
+            Ok(id)
+        })?);
     } else {
         drop(storage::open()?);
     }

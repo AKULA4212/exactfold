@@ -78,12 +78,21 @@ fn candidate(s: &str) -> bool {
     ];
     const PROVIDER: &[&str] = &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
     const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t"];
-    static START: LazyLock<aho_corasick::AhoCorasick> = LazyLock::new(|| {
-        aho_corasick::AhoCorasickBuilder::new()
+    // Build the cheap NFA for short inputs. The default matcher takes
+    // longer to build but is substantially faster on large reports. Both
+    // use exactly the same rules, offsets and overlapping-match policy.
+    use aho_corasick::{AhoCorasick, AhoCorasickKind};
+    fn build(kind: Option<AhoCorasickKind>) -> AhoCorasick {
+        AhoCorasick::builder()
+            .kind(kind)
             .ascii_case_insensitive(true)
             .build(FIELDS.iter().chain(FLAGS).chain(PROVIDER).chain(FIXED))
             .unwrap()
-    });
+    }
+    static SHORT: LazyLock<AhoCorasick> =
+        LazyLock::new(|| build(Some(AhoCorasickKind::NoncontiguousNFA)));
+    static LONG: LazyLock<AhoCorasick> = LazyLock::new(|| build(None));
+    let matcher = if s.len() <= 8192 { &SHORT } else { &LONG };
     // A user:password URL must contain '@' before the first path separator.
     let url = s.as_bytes().contains(&b'@')
         && s.match_indices("://").any(|(i, _)| {
@@ -94,7 +103,7 @@ fn candidate(s: &str) -> bool {
             authority.contains('@') && authority.contains(':')
         });
     let candidate = url
-        || START.find_overlapping_iter(s).any(|hit| {
+        || matcher.find_overlapping_iter(s).any(|hit| {
             let rule = hit.pattern().as_usize();
             let rest = &s[hit.end()..];
             if rule < FIELDS.len() {
@@ -333,6 +342,22 @@ fn check_raw_and_escapes(s: &str) -> Result<()> {
     Ok(())
 }
 
+/// Use the same regular-file checks for single views and streaming reports.
+pub fn regular(file: &str) -> Result<std::fs::File> {
+    ensure!(
+        std::path::Path::new(file).is_file(),
+        "Expected a regular file"
+    );
+    // A path may be replaced by a FIFO between the metadata check
+    // and open. Do not block waiting for a writer on a non-file.
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)?;
+    ensure!(f.metadata()?.is_file(), "Expected a regular file");
+    Ok(f)
+}
+
 pub fn read(file: &str) -> Result<String> {
     let mut raw = Vec::new();
     if file == "-" {
@@ -340,17 +365,7 @@ pub fn read(file: &str) -> Result<String> {
         ensure!(!stdin.is_terminal(), "Supply a file or pipe UTF-8 text");
         stdin.lock().take((MAX + 1) as u64).read_to_end(&mut raw)?;
     } else {
-        ensure!(
-            std::path::Path::new(file).is_file(),
-            "Expected a regular file"
-        );
-        // A path may be replaced by a FIFO between the metadata check
-        // and open. Do not block waiting for a writer on a non-file.
-        let f = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(file)?;
-        ensure!(f.metadata()?.is_file(), "Expected a regular file");
+        let f = regular(file)?;
         f.take((MAX + 1) as u64).read_to_end(&mut raw)?;
     }
     decode(raw)
@@ -367,6 +382,26 @@ pub fn decode(raw: Vec<u8>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{credential, marked};
+
+    #[test]
+    fn both_prefilters_screen_the_same_assignments() {
+        for size in [8191, 8192, 8193, 65536] {
+            for (snippet, flagged) in [
+                ("authoriZation \t: example", true),
+                ("EXAMPLE_AuTh_ToKen=example", true),
+                ("--api-key value", true),
+                ("http://name:example@example.invalid/test", true),
+                ("Bearer abcdefghijklmnopqrstuv", true),
+                ("api_key is deliberately absent", false),
+                ("--tokenizer example", false),
+                ("https://example.invalid:8000/@path", false),
+            ] {
+                let plain = format!("{}{}", " ".repeat(size - snippet.len()), snippet);
+                assert_eq!(credential(&plain), flagged, "{size} bytes");
+                assert_eq!(marked(&plain), flagged, "{size} bytes");
+            }
+        }
+    }
 
     #[test]
     fn prefilter_keeps_the_complete_credential_rules() {

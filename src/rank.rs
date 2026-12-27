@@ -28,6 +28,25 @@ const OUTCOME: &str = concat!(
     r"|(?:process )?(?:exited with code|finished with exit code) -?\d+)$"
 );
 
+// Full Unicode regexes are expensive to initialize in a one-shot CLI.
+// Only skip one if a required literal is absent. Leave the Unicode case to
+// the regex, including digits and non-ASCII case folds.
+fn possible_outcome(text: &str) -> bool {
+    if !text.contains(' ') {
+        return false;
+    }
+    if !text.is_ascii() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("test ")
+        || lower.starts_with("tests")
+        || lower.starts_with("found ")
+        || lower.starts_with("all ")
+        || lower.contains(" code ")
+        || lower.contains("in ")
+}
+
 pub fn summaries(rows: &[Row]) -> Vec<usize> {
     let mut found = Vec::new();
     let mut ok = None;
@@ -48,7 +67,9 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
         }
         if text.starts_with("OK") && re!(r"^OK(?: \(.+\))?$").is_match(text) {
             ok = Some(i);
-        } else if matches!(first, 'R' | 'r')
+        } else if text
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Ran "))
             && re!(r"(?i)^Ran \d+ tests? in [0-9.]+s$").is_match(text)
         {
             if let Some(pos) = ok
@@ -57,7 +78,7 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
                 found.push(pos);
             }
             found.push(i);
-        } else if text.contains(' ') && re!(OUTCOME).is_match(text) {
+        } else if possible_outcome(text) && re!(OUTCOME).is_match(text) {
             found.push(i);
         }
         if found.len() >= 3 {
@@ -430,5 +451,42 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         alerts,
         failure_evidence,
         order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OUTCOME, possible_outcome, summaries};
+    use crate::Row;
+    use regex::Regex;
+
+    #[test]
+    fn fast_summary_gate_keeps_the_supported_formats() {
+        let pattern = Regex::new(OUTCOME).unwrap();
+        for sample in [
+            "=== 4 failed, 23 passed in 1.3s ===",
+            "9 passed in 0.1s",
+            "4 failed, 5 passed\tin 0.31s",
+            "４ passed in 0.1s",
+            "test result: ok. 8 passed; 0 failed; 1 ignored",
+            "Tests run: 27, Failures: 6, Errors: 0",
+            "Test Suites: 4 failed",
+            "Tests: 42 total",
+            "Test Files  2 passed",
+            "Tests 14 skipped",
+            "found 7 errors",
+            "All checks passed!",
+            "exited with code -2",
+            "Process exited with code 0",
+            "finished with exit code 127",
+        ] {
+            for s in [sample.to_owned(), sample.to_ascii_uppercase()] {
+                assert!(pattern.is_match(&s), "{s}");
+                assert!(possible_outcome(&s), "{s}");
+                assert_eq!(summaries(&[Row::new("1".into(), s.as_str())]), [0], "{s}");
+            }
+        }
+        let rows = ["RAN 26 TESTS IN 0.1S", "", "OK"].map(|s| Row::new("1".into(), s));
+        assert_eq!(summaries(&rows), [2, 0]);
     }
 }

@@ -21,6 +21,7 @@ mod project;
 mod ranges;
 mod reader;
 mod recall;
+mod replay;
 mod runner;
 
 #[derive(Parser, Debug, Default)]
@@ -28,7 +29,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -47,8 +48,8 @@ struct Args {
     /// Compare to the last call with this label, then advance it.
     #[arg(short, long, group = "mode", value_name = "KEY")]
     key: Option<String>,
-    /// Compare with a fixed snapshot without advancing a label.
-    #[arg(long, group = "mode", value_name = "ID")]
+    /// Compare input or a get result to a saved ID, last or @KEY. Does not advance the label.
+    #[arg(long, group = "mode", value_name = "REF")]
     against: Option<String>,
     /// Explicitly allow a partial preview, including its header. Minimum 80.
     #[arg(short, long, value_name = "N")]
@@ -181,20 +182,21 @@ impl Args {
             );
         }
         if let Some(ref id) = self.against {
-            ensure!(valid_id(id), "--against requires a snapshot ID");
+            ensure!(
+                valid_ref(id),
+                "--against requires a snapshot ID, last or @KEY"
+            );
         }
         ensure!(
             cmd == "stats" || !self.all && !self.json,
             "--all and --json require stats"
         );
         let view_mode = self.pointer.is_some()
+            || self.against.is_some()
             || !self.query.is_empty()
             || self.outline
             || !self.symbol.is_empty();
-        let write_mode = self.key.is_some()
-            || self.against.is_some()
-            || self.baseline.is_some()
-            || self.only_count;
+        let write_mode = self.key.is_some() || self.baseline.is_some() || self.only_count;
         ensure!(
             get == self.id.is_some()
                 && self.id.as_deref().is_none_or(valid_ref)
@@ -236,6 +238,9 @@ impl Args {
 
     fn recall(&self, db: &Store, id: &str) -> Result<String> {
         let raw = db.require(id)?;
+        if let Some(base) = &self.against {
+            return recall::compare(db, id, &raw, base, self.context, self.budget);
+        }
         let lang = if self.lang.is_none() && (self.outline || !self.symbol.is_empty()) {
             db.language(id)?
         } else {
@@ -386,7 +391,10 @@ impl Args {
         let prior_id = if let Some(k) = &key {
             db.tracked_id(k)?
         } else {
-            self.against.clone()
+            self.against
+                .as_deref()
+                .map(|r| recall::resolve(db, r))
+                .transpose()?
         };
         let previous = match prior_id {
             Some(prior) if prior == id => {

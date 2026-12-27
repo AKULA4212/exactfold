@@ -14,7 +14,7 @@ use exactfold::{
 use serde_json::json;
 use std::fmt::Write as _;
 
-const PIPE: &str = " | exactfold";
+pub(super) const PIPE: &str = " | exactfold";
 
 #[derive(Parser)]
 #[command(
@@ -57,6 +57,9 @@ struct Cost {
     /// Generate a local example with one failed worker. Defaults to a search for FATAL.
     #[arg(long, conflicts_with = "file")]
     demo: bool,
+    /// Measure JSONL tool outputs independently. Name a file or '-' explicitly.
+    #[arg(long, requires="file", conflicts_with_all=["demo","focus","context","lang"])]
+    replay: bool,
     /// Return counts and assumptions as JSON.
     #[arg(long)]
     json: bool,
@@ -165,6 +168,10 @@ impl Cost {
             self.lang.is_none() || self.outline || !self.symbol.is_empty(),
             "--lang requires --outline or -s"
         );
+        if self.replay {
+            let path = self.file.as_deref().expect("required for --replay");
+            return super::replay::report(path, self.budget, self.json);
+        }
         if self.demo && self.query.is_empty() {
             self.query.push("FATAL".into());
         }
