@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the two already-built static executables and their notices.
+# Package trusted static builds and run the native one to generate a demo.
 set -euo pipefail
 export LC_ALL=C
 unset TAR_OPTIONS GZIP
@@ -34,12 +34,20 @@ for arch in x86_64 aarch64; do
     mkdir -- "$dest"
     install -m755 -- "$executable" "$dest/exactfold"
     install -m644 -- "$notice" "$dest/RUST-COPYRIGHT.html"
-    install -m644 -- install.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt "$dest/"
-    for file in benchmarks/README.md skills/exactfold/SKILL.md skills/exactfold/agents/openai.yaml; do
+    docs=(install.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
+        benchmarks/README.md skills/exactfold/SKILL.md skills/exactfold/agents/openai.yaml)
+    for file in "${docs[@]}"; do
         install -Dm644 -- "$file" "$dest/$file"
     done
     # The internal manifest covers every file copied by install.sh.
-    (cd -- "$dest" && sha256sum exactfold install.sh README.md README.ru.md MCP.md THIRD_PARTY.txt RUST-COPYRIGHT.html >SHA256SUMS)
+    (cd -- "$dest" && sha256sum -- exactfold "${docs[@]}" RUST-COPYRIGHT.html >SHA256SUMS)
     (cd -- "$out" && tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "$name" | gzip -n -9 >"$name.tar.gz")
 done
-(cd -- "$out" && sha256sum exactfold-*.tar.gz >SHA256SUMS && sha256sum --strict --check SHA256SUMS)
+case "$(uname -m)" in
+    x86_64) native=$amd ;;
+    aarch64) native=$arm ;;
+    *) echo 'Generate the offline demo on Linux x86-64 or aarch64.' >&2; exit 1 ;;
+esac
+[[ "$("$native" --version)" == "$version" ]]
+"$native" cost --demo --html >"$out/exactfold-$version-demo.html"
+(cd -- "$out" && sha256sum exactfold-*.tar.gz "exactfold-$version-demo.html" >SHA256SUMS && sha256sum --strict --check SHA256SUMS)

@@ -25,6 +25,11 @@ bin=$HOME/.local/bin
 release=$root/releases/$version
 entry=$bin/exactfold
 target=$release/exactfold
+# The optional skill is just a reference copy here. Nothing is installed
+# into an agent discovery directory or a shell startup file.
+docs=(install.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
+    benchmarks/README.md skills/exactfold/SKILL.md skills/exactfold/agents/openai.yaml
+    RUST-COPYRIGHT.html)
 command -v flock >/dev/null || fail 'flock from util-linux is required.'
 mkdir -p -- "$root/releases" "$bin"
 exec 9>>"$root/install.lock"
@@ -32,8 +37,14 @@ flock -n 9 || fail 'Another installation is in progress.'
 [[ ! -L "$release" ]] || fail 'Release directory must not be a symlink.'
 active() { [[ -L "$entry" && "$(readlink -- "$entry")" == "$target" ]]; }
 verified() {
-    [[ -f "$1/exactfold" && ! -L "$1/exactfold" && -x "$1/exactfold" && -f "$1/SHA256SUMS" ]] &&
-        (cd -- "$1" && sha256sum --strict --check --status SHA256SUMS)
+    local file
+    for file in exactfold SHA256SUMS "${docs[@]}"; do
+        [[ -f "$1/$file" && ! -L "$1/$file" ]] || return 1
+    done
+    # Compare against a fixed inventory. A shortened checksum file must
+    # never silently exclude the executable or an optional instruction.
+    [[ -x "$1/exactfold" ]] &&
+        (cd -- "$1" && sha256sum -- exactfold "${docs[@]}" | cmp -s -- SHA256SUMS -)
 }
 previous_matches() {
     if [[ -L "$release/.previous" ]]; then
@@ -52,7 +63,13 @@ cleanup() {
     rm -f -- "$tmp/next"
     rmdir -- "$tmp"
     if [[ -n "$stage" && -d "$stage" ]]; then
-        rm -f -- "$stage"/{.previous,.first,exactfold,install.sh,SHA256SUMS,README.md,README.ru.md,MCP.md,THIRD_PARTY.txt,RUST-COPYRIGHT.html}
+        local item
+        for item in .previous .first exactfold SHA256SUMS "${docs[@]}"; do
+            rm -f -- "$stage/$item"
+        done
+        for item in skills/exactfold/agents skills/exactfold skills benchmarks; do
+            if [[ -d "$stage/$item" ]]; then rmdir -- "$stage/$item"; fi
+        done
         rmdir -- "$stage"
     fi
 }
@@ -93,8 +110,8 @@ else
     active && fail 'Dangling launcher points to this release.'
     stage=$(mktemp -d -- "$root/releases/.exactfold.XXXXXXXX")
     install -m755 -- "$src/exactfold" "$stage/exactfold"
-    for doc in install.sh SHA256SUMS README.md README.ru.md MCP.md THIRD_PARTY.txt RUST-COPYRIGHT.html; do
-        install -m644 -- "$src/$doc" "$stage/$doc"
+    for doc in SHA256SUMS "${docs[@]}"; do
+        install -Dm644 -- "$src/$doc" "$stage/$doc"
     done
     verified "$stage" || fail 'Copied release could not be verified.'
     if [[ -f "$entry" || -L "$entry" ]]; then
