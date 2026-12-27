@@ -319,3 +319,129 @@ fn find_prints_runnable_bounded_windows_for_minified_text() {
         assert!(exact.contains("Straße🎶"));
     }
 }
+
+#[test]
+fn diff_two_saved_inputs_without_moving_either_or_inflating_savings() {
+    let dir = Sandbox::new();
+    let before = "start\nмалый\nfinish\n";
+    let after = "start\nбольшой\nfinish\n";
+    let (a, b) = (digest(before), digest(after));
+    dir.ok(&["save", "-k", "a"], before);
+    dir.ok(&["save", "-k", "b"], after);
+    let initial = dir.ledger();
+    let first = dir.ok(&["get", "last", "--against", "@a"], "");
+    for expected in [
+        format!("get {b}"),
+        format!("--- {a}"),
+        "-малый\n+большой".into(),
+    ] {
+        assert!(first.contains(&expected), "{first}");
+    }
+    let reverse = dir.ok(&["get", &a, "--against", &b, "-C", "0"], "");
+    assert!(reverse.contains("-большой\n+малый") && !reverse.contains("start"));
+    let same = dir.ok(&["get", "@a", "--against", &a], "");
+    assert!(same.contains("unchanged") && same.contains(&a));
+    let ledger = dir.ledger();
+    assert_eq!(ledger["totals"]["source"], initial["totals"]["source"]);
+    assert_eq!(
+        ledger["totals"]["read_tokens"],
+        count(&first) + count(&reverse) + count(&same)
+    );
+    assert_eq!(ledger["modes"]["read/diff"]["calls"], 3);
+    assert_eq!(ledger["totals"]["ordinary_filter_delta"], 0);
+    assert_eq!(dir.ok(&["get", "last"], ""), after);
+    assert_eq!(dir.ok(&["get", "@a"], ""), before);
+    assert_eq!(dir.ok(&["get", "@b"], ""), after);
+    let listing: Value = serde_json::from_str(&dir.ok(&["recent", "--json"], "")).unwrap();
+    assert_eq!(listing["total"], 2);
+    assert_eq!(listing["snapshots"][0]["id"], b);
+}
+
+#[test]
+fn bounded_snapshot_diffs_require_both_whole_inputs_in_the_same_session() {
+    let dir = Sandbox::new();
+    let a = (0..160)
+        .map(|i| format!("old test item {i}\n"))
+        .collect::<String>();
+    let b = (0..160)
+        .map(|i| format!("new test item {i}\n"))
+        .collect::<String>();
+    dir.ok(&["save", "-k", "base"], &a);
+    dir.ok(&["save"], &b);
+    for cap in [80, 81, 123, 240, 400] {
+        let v = dir.ok(
+            &["get", "last", "--against", "@base", "-b", &cap.to_string()],
+            "",
+        );
+        assert!(
+            count(&v) <= cap
+                && v.starts_with("[preview")
+                && v.contains(&digest(&a))
+                && v.contains(&digest(&b)),
+            "{v}"
+        );
+    }
+    let ledger = dir.ledger();
+    for invalid in [
+        &["get", "last", "--against", "@missing"][..],
+        &["get", "last", "--against", "@"],
+        &["get", "last", "--against", "0000000000000000"],
+        &["get", "last", "--against", "@base", "-q", "txt"],
+        &["get", "last", "--against", "@base", "--chars", "2:4"],
+        &["get", "last", "--against", "@base", "2:4"],
+        &["get", "last", "--against", "@base", "-k", "other"],
+        &["stats", "--against", "last"],
+    ] {
+        dir.bad(invalid, b"");
+    }
+    assert_eq!(dir.ledger(), ledger);
+    assert!(dir.call("other", &["save"], b"other text").status.success());
+    let p = dir.call("other", &["get", "last", "--against", &digest(&a)], b"");
+    assert!(p.stdout.is_empty() && p.status.code() == Some(2));
+    assert_eq!(dir.ok(&["get", "@base"], ""), a);
+    assert_eq!(dir.ok(&["get", "last"], ""), b);
+}
+
+#[test]
+fn run_pins_the_base_before_a_child_can_change_the_label() {
+    let dir = Sandbox::new();
+    let source = (0..120)
+        .map(|i| format!("original item number {i}\n"))
+        .collect::<String>();
+    let next = source.replace("item number 88", "item number 88 new");
+    dir.ok(&["save", "-k", "check"], &source);
+    let plain = dir.ok(&["--against", "@check"], &next);
+    assert!(plain.contains(&digest(&source)) && plain.contains("-original item number 88\n"));
+    assert_eq!(dir.ok(&["get", "@check"], ""), source);
+    std::fs::write(dir.0.join("next"), &next).unwrap();
+    let out = dir.ok(
+        &[
+            "run",
+            "--against",
+            "@check",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'other' | \"$1\" save -k check >/dev/null && /bin/cat next",
+            "probe",
+            env!("CARGO_BIN_EXE_exactfold"),
+        ],
+        "",
+    );
+    assert_eq!(out, plain);
+    assert_eq!(dir.ok(&["get", "@check"], ""), "other");
+    let p = dir.call(
+        "test",
+        &[
+            "run",
+            "--against",
+            "@absent",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo bad > marker",
+        ],
+        b"",
+    );
+    assert!(!p.status.success() && !dir.0.join("marker").exists());
+}

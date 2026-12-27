@@ -142,3 +142,105 @@ fn demo_rejection_and_non_mutation() {
     assert_eq!(sandbox.ledger(), before);
     assert_eq!(sandbox.ok(&["get", "last"], ""), "retained\n");
 }
+
+#[test]
+fn jsonl_replay_only_measures_explicit_text_outputs_and_persists_nothing() {
+    use serde_json::json;
+    let home = Sandbox::new();
+    let log = (0..200)
+        .map(|i| format!("worker {i} completed job {} in {}ms\n", i * 5, i % 150))
+        .collect::<String>();
+    let small = "alpha marker";
+    let tail = "second result";
+    let hidden = "this text is not an output";
+    let items = [
+        json!(small),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":format!("Script completed\nWall time: 0.02 seconds\nOutput:\n{log}")}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":[{"type":"input_text","text":"Chunk ID: x1\nWall time: 1 second\nProcess exited with code 0\nOriginal token count: 2\nOutput:"},{"type":"text","text":tail}]}}),
+        json!({"type":"response_item","payload":{"type":"message","output":hidden}}),
+        json!({"type":"response_item","payload":{"type":"function_call","arguments":"touch must-not-exist","output":hidden}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":"Script running with cell ID 3\nWall time: 1.0 seconds\nOutput:\nignore"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":"Script failed\nWall time: 1.0 seconds\nOutput:\nWarning: truncated output\nprivate"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"image","text":"ignore"}]}}),
+        json!("PASSWORD=private-example"),
+        json!(" "),
+    ];
+    let mut jsonl = items.iter().map(|v| format!("{v}\n")).collect::<String>();
+    jsonl.push_str("{malformed\n");
+    let report = home.ok(&["cost", "--replay", "-", "-b", "120", "--json"], &jsonl);
+    let summary: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(summary["rows"], 11);
+    assert_eq!(summary["inputs"], 3);
+    assert_eq!(summary["source"], count(small) + count(&log) + count(tail));
+    assert_eq!(
+        summary["skipped"],
+        json!({"rejected":1,"incomplete_or_unknown":3,"other":2,"malformed":1,"oversized":0,"empty":1})
+    );
+    for term in [
+        small,
+        "worker",
+        tail,
+        hidden,
+        "private",
+        "password",
+        "must-not-exist",
+        &digest(&log),
+    ] {
+        assert!(!report.to_lowercase().contains(term), "{term}");
+    }
+    assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
+    for (i, args) in [vec!["--independent"], vec!["--independent", "-b", "120"]]
+        .iter()
+        .enumerate()
+    {
+        let v = home.ok(args, &log);
+        let row = &summary["views"][i];
+        let shown = count(small) + count(&v) + count(tail);
+        assert_eq!(row["shown"], shown);
+        assert_eq!(row["partial"], usize::from(v.starts_with("[preview ")));
+        assert_eq!(row["changed"], 1);
+        assert_eq!(row["calls"], 3);
+        assert_eq!(
+            row["full_restore_tokens"],
+            count(&format!("exactfold get {}", digest(&log))) + count(&log)
+        );
+    }
+    assert_eq!(summary["views"][2]["calls"], 1);
+    assert_eq!(summary["views"][2]["shown"], summary["views"][1]["shown"]);
+    assert_eq!(
+        summary["views"][2]["pipe_tokens"],
+        count(" | exactfold -b 120")
+    );
+}
+
+#[test]
+fn replay_discards_a_long_row_without_reading_its_tail_as_another_output() {
+    let home = Sandbox::new();
+    let file = home.0.join("hidden-path.jsonl");
+    let row = format!(
+        "{}\"unwanted\"\n\"ok\"\n\"last\"",
+        " ".repeat(2 * exactfold::MAX + 1)
+    );
+    std::fs::write(&file, row).unwrap();
+    let view = home.ok(&["cost", "--replay", "hidden-path.jsonl", "--json"], "");
+    assert!(!view.contains("unwanted") && !view.contains("hidden-path"));
+    let summary: Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(summary["rows"], 3);
+    assert_eq!(summary["skipped"]["oversized"], 1);
+    assert_eq!(summary["source"], count("ok") + count("last"));
+    assert_eq!(summary["views"][0]["net"], -6);
+    assert_eq!(summary["views"][2]["net"], 0);
+    assert!(!home.file().exists());
+    for flags in [
+        &["cost", "--replay"][..],
+        &["cost", "--replay", "-", "--demo"],
+        &["cost", "--replay", "-", "--outline"],
+        &["cost", "--replay", "-", "-q", "ignored"],
+        &["cost", "--replay", "-", "-C", "5"],
+        &["cost", "--replay", "-", "-b", "79"],
+        &["cost", "--replay", "."],
+    ] {
+        home.bad(flags, b"");
+    }
+    assert!(!home.file().exists());
+}
