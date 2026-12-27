@@ -244,6 +244,9 @@ def main():
         isolated = Path(env["XDG_RUNTIME_DIR"]) / "rust"
         isolated.mkdir(exist_ok=True, mode=0o700)
         options = {**kw, "env": {**env, "XDG_RUNTIME_DIR": str(isolated)}}
+        # The reference selects a namespace with CODEX_THREAD_ID alone.
+        # An inherited 0.4 session would override the cross-thread fixture.
+        options["env"].pop("EXACTFOLD_SESSION", None)
         second = run([binary, *cmd[2:]], *a, **options)
         if (
             env.get("XDG_CACHE_HOME") == env["XDG_RUNTIME_DIR"]
