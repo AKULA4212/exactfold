@@ -163,3 +163,56 @@ The cap is 800 tokens of output across four files. The 0.3.0 baseline uses four 
 The first setup calls, excluded from the table, cost 2,539, 2,433 and 2,398 tokens respectively across the projects. The cost model counts command text and the full CLI replies independently. It excludes verification calls, model responses and tool framing. On just the 26 steps with edits, independent watches were cheaper but omitted some edits. **214 steps were unchanged** in the selected files. This workload favors fast unchanged receipts.
 
 For files already in Git, a narrower operation was cheaper. The same 240 `git diff --no-color -U2 HEAD^ HEAD -- FILES` checks cost 14,021 tokens including commands and supplied full edits without a text cap. The script compares the actual adjacent revisions and charges the equivalent command above. Git has the old versions already. Use `pack --delta` for uncommitted iterations, generated reports and other files without a convenient reference.
+
+## Recover a precise window in a long line
+
+`find` now includes an exact `--chars` command for a long line. The following test starts with one saved file in an empty session. It looks up identifiers near 15%, 50% and 85% of the longest line and runs the command printed by `find -b 80`. The Python check requires exactly 48 Unicode scalars before the hit and 192 from its start. Identifiers must be unique in the case-folded file.
+
+```bash
+# After cargo build --locked. Point the two directories at your local packages.
+mods="$(npm root -g)/npm/node_modules"
+registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+.venv/bin/python benchmarks/windows.py "$new" \
+  "$mods"/{glob,tar}/dist/{commonjs,esm}/index.min.js \
+  "$mods"/diff/dist/diff.min.js \
+  "$registry"/*/tree-sitter-{bash,c,cpp,go,java,javascript,lua,rust}-*/src/{grammar,node-types}.json
+```
+
+One run used five minified JavaScript bundles from glob 13.0.6, tar 7.5.22 and diff 8.0.4, plus 16 grammar and node type files from the versions in Cargo.lock. The script reserializes JSON without indentation. A registry with several versions may produce different totals.
+
+| Follow-up on a retained result | Complete 240-character windows | Output tokens |
+|---|---:|---:|
+| `get ID N:N` | 62/62 | 1,025,517 |
+| `get ID -q WORD -C 0 -b 120` | 49/62 | 6,842 |
+| `get ID N:N --chars A:B` | 62/62 | 4,153 |
+
+The capped query contained **the word** 62/62 times. The exact window is useful when nearby characters matter. These are deliberately long lines. The table excludes the original save, command text and 4,539 tokens of `find` results. The range commands themselves cost 1,518 tokens versus 1,028 for the full-line commands. For a known file and offset, a direct slice in the original file usually needs fewer steps.
+
+## Compare a patch preview with Git and RTK
+
+```sh
+# Use the three clones from Historical patches. Omit --rtk for Git only.
+.venv/bin/python benchmarks/review.py "$new" requests ripgrep express \
+  --old "$old" --budget 400 --rtk "$(command -v rtk)"
+.venv/bin/python benchmarks/review.py "$new" axios \
+  --old "$old" --budget 400 --rtk "$(command -v rtk)"
+```
+
+This uses the same target definition and the intersection of accepted inputs. Of 300 first-parent patch pairs, one was binary or too large, 21 had no target and 26 were excluded by at least one ExactFold binary. Each Git command specifies its hunk context explicitly. For each of the 252 remaining patches we count the actual output, including any ExactFold receipt. No model is asked to interpret the code. Command text, the cost of follow-ups and stderr are excluded. `prefix` is a simulated reader stopping at 400 tokens. It is **not** an RTK option.
+
+| Visible text | Files with evidence out of 467 | Tokens |
+|---|---:|---:|
+| Git -U3 | 467 | 179,169 |
+| Git -U0 | 467 | 140,028 |
+| [RTK](https://github.com/rtk-ai/rtk) 1.4.0 git diff -U3 | 458 | 149,196 |
+| RTK git diff -U0 | 464 | 118,623 |
+| Git -U3 + ExactFold 0.4.0 ordinary | 467 | 175,402 |
+| Git -U3 prefix | 345 | 75,305 |
+| RTK git diff -U3 prefix | 343 | 72,654 |
+| Git -U3 + ExactFold 0.3.0 -b 400 | 336 | 74,767 |
+| Git -U3 + ExactFold 0.4.0 -b 400 | 428 | 70,464 |
+| Git -U0 + ExactFold 0.4.0 -b 400 | 427 | 61,278 |
+
+Ordinary filtering barely helps with full diffs. Git -U0 keeps all the changed lines for less text when surrounding lines are unnecessary. With a fixed ceiling, the 106 patches initially above 400 tokens account for the difference between 144 and 236 of 275 targets in the two ExactFold -U3 runs. A cap can still hide an entire file.
+
+As an extra check on a fourth history, Axios v1.7.9 had 68 comparable patches with 108 targets. With -U3, exactfold -b 400 changed from 74/108 and 20,298 tokens to 102/108 and 19,269 tokens. RTK kept 107/108 in 45,051 tokens without a reader cap. The Axios manifest had previously been used in a separate JSON experiment.

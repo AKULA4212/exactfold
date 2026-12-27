@@ -28,6 +28,8 @@ class Patch:
     raw: bytes
     targets: dict[str, tuple[str, ...]]
     zero_context: int | None = None
+    zero_bytes: bytes | None = None
+    revisions: tuple[str, str] | None = None
 
     def score(self, view: str):
         # Presence measures visible evidence, not understanding. An explicit
@@ -185,7 +187,10 @@ def history(repo, size, enc, stats):
         if not expected:
             stats["no_targets"] += 1
             continue
-        yield Patch(raw, expected, len(enc.encode_ordinary(diff(old, new, 0).decode())))
+        zero = diff(old, new, 0)
+        yield Patch(
+            raw, expected, len(enc.encode_ordinary(zero.decode())), zero, (old, new)
+        )
 
 
 def validate_coordinates(raw, view):
@@ -253,7 +258,8 @@ class Runner:
         )
 
     def preview(self, case, cap, enc):
-        p = self.call("--independent", "-b", str(cap), raw=case.raw)
+        limit = () if cap is None else ("-b", str(cap))
+        p = self.call("--independent", *limit, raw=case.raw)
         if p.returncode == 2 and any(
             k in p.stderr
             for k in (
@@ -268,7 +274,7 @@ class Runner:
         p.check_returncode()
         view = p.stdout.decode()
         shown = len(enc.encode_ordinary(view))
-        if shown > cap:
+        if cap is not None and shown > cap:
             raise RuntimeError("Budget exceeded")
         if p.stdout != case.raw:
             id_ = hashlib.sha256(case.raw).hexdigest()[:16]
