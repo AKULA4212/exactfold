@@ -317,7 +317,8 @@ pub fn count(text: &str) -> usize {
 pub(crate) fn exceeds(text: &str, limit: usize) -> bool {
     scan::<true>(text, limit) > limit
 }
-pub(crate) fn within(text: &str, limit: usize) -> Option<usize> {
+/// Return the exact count or stop as soon as the token cap is exceeded.
+pub fn within(text: &str, limit: usize) -> Option<usize> {
     let n = scan::<true>(text, limit);
     (n <= limit).then_some(n)
 }
