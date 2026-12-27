@@ -104,3 +104,34 @@ fn every_spelling_enters_validation() {
         }
     }
 }
+
+#[test]
+fn separate_json_fields_are_not_a_single_url_authority() {
+    use exactfold::input::validate;
+    for text in [
+        r#"{"link":"https://example.invalid","maintainer":"@sam"}"#,
+        r#"[{"link":"https://example.invalid"},{"contact":"dev@example.invalid"}]"#,
+        r#"{"source":"https://example.invalid","people":["@test", "dev@example.invalid"]}"#,
+        r#"{"https://example.invalid":"@name"}"#,
+        r#"{"pre":"say \"hello\"","link":"https://example.invalid","dev":"@sam"}"#,
+    ] {
+        assert!(validate(text).is_ok(), "{text}");
+    }
+    // The full check still sees an assignment or credential-bearing URL,
+    // including markers placed after a spurious cross-field URL match.
+    for text in [
+        r#"{"link":"https://example.invalid","password":"dummy@host.invalid"}"#,
+        r#"{"link":"https://example.invalid","owner":"@test","cookie":"dummy"}"#,
+        r#"{"ref":"https://example.invalid","other":"@name","cookie":"1.0.0"}"#,
+        r#"{"link":"https://example.invalid","owner":"@test","next":"https://name:p,ass@host.invalid"}"#,
+        r#"{"pre":"https://example.invalid","post":"https://u:pass@host.invalid"}"#,
+        r#"{"link":"https://user:example@example.invalid","other":"@test"}"#,
+        r#"{"link":"https://user:ex\"ample@example.invalid","other":"@test"}"#,
+        r#"{"link":"https://user:\u0070ass\u0040example.invalid","other":"@test"}"#,
+        r#"{"link":"https://example.invalid","owner":"@test""#,
+        r#"{"link":"https://example.invalid","link":"@test"}"#,
+        r#"text https://example.invalid","owner":"@test""#,
+    ] {
+        assert!(validate(text).is_err(), "unexpected acceptance");
+    }
+}
