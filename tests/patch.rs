@@ -1,0 +1,174 @@
+//! Git patch evidence. File ranges address the source patch, while edit
+//! coordinates refer to the old and new files. No working tree is needed.
+#[allow(dead_code)]
+mod support;
+use exactfold::{
+    budget::{self, Options},
+    count,
+    storage::digest,
+};
+use support::Sandbox;
+
+fn show(s: &str, cap: usize) -> String {
+    let v = budget::preview(s, &digest(s), cap, Options::default()).unwrap();
+    assert!(count(&v) <= cap && v.contains(&digest(s)), "{cap}: {v}");
+    v
+}
+
+fn start(name: &str) -> String {
+    format!(
+        "diff --git a/{name} b/{name}\nindex abba122..7ff9911 100644\n--- a/{name}\t\n+++ b/{name}\t\n"
+    )
+}
+
+#[test]
+fn edits_and_exact_ranges_belong_to_the_right_files() {
+    let home = Sandbox::new();
+    let mut source = String::new();
+    let mut ranges = Vec::new();
+    for i in 0..6 {
+        let path = format!("src/with b/space {i}.rs");
+        let body = format!(
+            "{}@@ -89,4 +89,4 @@ pub fn entry() {{\n keep the current behavior here\n-value_{i}_before\n+value_{i}_after\n include this context as well\n and one last unmodified line\n",
+            start(&path)
+        );
+        let a = source.lines().count() + 1;
+        source.push_str(&body);
+        let b = source.lines().count();
+        ranges.push((path, format!("{a}:{b}"), body));
+    }
+    let v = home.ok(&["--independent", "-b", "400"], &source);
+    assert!(
+        v.starts_with("[preview git · 6/6 files · 12/12 edits"),
+        "{v}"
+    );
+    assert!(count(&v) <= 400 && v.contains(&digest(&source)));
+    assert_eq!(home.ok(&["get", &digest(&source)], ""), source);
+    for (i, (path, range, body)) in ranges.iter().enumerate() {
+        let expected =
+            format!("L{range} \"{path}\" -1 +1\n-90|value_{i}_before\n+90|value_{i}_after\n");
+        assert!(v.contains(&expected), "{v}");
+        assert_eq!(home.ok(&["get", "last", range], ""), *body);
+    }
+}
+
+#[test]
+fn unicode_pair_keeps_both_changes_and_stays_within_the_cap() {
+    let padding = "🦀 тест 東京 AB ".repeat(310);
+    let s = format!(
+        "{}@@ -1 +1 @@\n-{padding}before🙂{padding}\n+{padding}after🦀{padding}\n",
+        start("тест.rs")
+    );
+    for cap in [80, 81, 91, 100, 120, 160, 240, 400, 800] {
+        let v = show(&s, cap);
+        if v.starts_with("[preview git") {
+            assert!(
+                v.contains("clipped 2") && v.contains("-1|") && v.contains("+1|"),
+                "{v}"
+            );
+            if cap >= 100 {
+                assert!(v.contains("before") && v.contains("after"), "{v}");
+            }
+        } else {
+            assert!(cap < 100, "{cap}: {v}");
+        }
+    }
+}
+
+#[test]
+fn metadata_zero_length_axes_and_missing_line_endings() {
+    let s = concat!(
+        "diff --git a/from b/to\nsimilarity index 100%\nrename from from\nrename to to\n",
+        "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/empty b/empty\nnew file mode 100644\n--- /dev/null\n+++ b/empty\n@@ -0,0 +1 @@\n+born\n\\ No newline at end of file\n",
+        "diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed\n",
+        "diff --git a/log b/log\n--- a/log\n+++ b/log\n@@ -3,0 +4 @@\n+extra\n@@ -101 +102 @@ end\n-old\n\\ No newline at end of file\n+now\n\\ No newline at end of file\n"
+    );
+    let v = show(s, 600);
+    for text in [
+        "5/5 files",
+        "5/5 edits",
+        "! no LF",
+        "rename from from",
+        "new mode 100755",
+        "+1!|born",
+        "-1|removed",
+        "+4|extra",
+        "-101!|old",
+        "+102!|now",
+    ] {
+        assert!(v.contains(text), "{text} missing from {v}");
+    }
+}
+
+#[test]
+fn explicit_query_and_small_inputs_take_precedence() {
+    let s = format!(
+        "{}@@ -1,2 +1,2 @@\n shared query\n-previous\n+current\n",
+        start("f")
+    );
+    let v = budget::preview(
+        &s,
+        &digest(&s),
+        100,
+        Options {
+            terms: &["shared".into()],
+            context: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        v.contains("shared query") && !v.contains("previous") && !v.starts_with("[preview git")
+    );
+    assert_eq!(Sandbox::new().ok(&["-b", "400"], &s), s);
+}
+
+#[test]
+fn malformed_or_unsupported_patches_use_the_ordinary_preview() {
+    for tail in [
+        "@@ -1,9 +1,2 @@\n-old\n+new\n",
+        "@@ -1 +1 @@\n-old\n+new",
+        "@@ -1 +1 @@\n-old\n+new\n-extra\n",
+        "@@ -10 +10 @@\n-old\n+new\n@@ -4 +4 @@\n-x\n+y\n",
+        "@@ -1 +1 @@\n same\n",
+        "@@ -18446744073709551615 +1 @@\n-old\n+new\n",
+        "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n\\ No newline at end of file\n",
+        "@@@ -1 -1 +1 @@@\n--one\n++two\n",
+        "@@ -1 +1 @@\n-old\n+\x1b[34mblue\x1b[0m\n",
+        "@@ -1 +1 @@\n-old\n+new\ndiff --git a/x b/x\nold mode 100644\nnew mode 100755\n--- a/x\n+++ b/x\n",
+        "",
+    ] {
+        let v = show(&(start("src/f") + tail), 240);
+        assert!(!v.starts_with("[preview git"), "{v}");
+    }
+    for s in [
+        "diff --git a/a b/a\n--- a/a\n+++ b/b\n@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git a/a b/a\nBinary files a/a and b/a differ\n",
+        "diff --git a/a b/a\n--- /dev/null\n+++ /dev/null\n@@ -1 +1 @@\n-old\n+new\n",
+    ] {
+        assert!(!show(s, 120).starts_with("[preview git"));
+    }
+}
+
+#[test]
+fn rare_edits_survive_a_mechanical_rename() {
+    let mut s = start("main.rs");
+    s.push_str("@@ -1,200 +1,200 @@\n");
+    for i in 1..=200 {
+        s.push_str(&format!("-let value_{i} = Some({i});\n"));
+    }
+    for i in 1..=200 {
+        if i == 132 {
+            s.push_str("+let measurement_132 = Err(30353);\n");
+        } else {
+            s.push_str(&format!("+let measurement_{i} = Some({i});\n"));
+        }
+    }
+    let v = show(&s, 130);
+    assert!(
+        v.contains("-132|let value_132 = Some(132);")
+            && v.contains("+132|let measurement_132 = Err(30353);"),
+        "{v}"
+    );
+}

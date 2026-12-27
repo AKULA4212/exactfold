@@ -179,3 +179,60 @@ fn doctor_rolls_back_and_search_rejects_bad_snapshots() {
     assert!(dir.ok(&["find", "stored"], "").contains("0/0 matching"));
     dir.bad(&["get", "last"], b"");
 }
+
+#[test]
+fn accounting_has_no_ordinary_credit_for_selections_or_checkpoints() {
+    let dir = Sandbox::new();
+    let data = format!("# Main\n{}\n# End\n", "some details on a page\n".repeat(90));
+    let receipt = dir.ok(&["save"], &data);
+    let base = dir.ok(&["--baseline", "data"], &data);
+    let saved = dir.ledger();
+    assert_eq!(
+        saved["totals"]["checkpoint_source"],
+        2 * exactfold::count(&data)
+    );
+    assert_eq!(
+        saved["totals"]["delta_without_checkpoint_credit"],
+        -((exactfold::count(&receipt) + exactfold::count(&base)) as i64)
+    );
+    let _ = dir.ok(&["--lang", "md", "--outline"], &data);
+    let _ = dir.ok(&["--lang", "md", "-s", "End"], &data);
+    #[cfg(feature = "syntax")]
+    let _ = dir.ok(
+        &["--lang", "rs", "--outline"],
+        "fn loader() {}\nfn validator() {}\n",
+    );
+    dir.ok(&["get", "last"], "");
+    let ledger = dir.ledger();
+    assert_eq!(ledger["totals"]["ordinary_filter_delta"], 0);
+    assert!(ledger["totals"]["read_tokens"].as_i64().unwrap() > 0);
+    let before = ledger["totals"]["delta"].as_i64().unwrap();
+    assert_eq!(
+        ledger["totals"]["delta_without_checkpoint_credit"],
+        before - 2 * exactfold::count(&data) as i64
+    );
+}
+
+#[test]
+fn doctor_reports_capabilities_and_returns_json_on_failure() {
+    let dir = Sandbox::new();
+    let data: Value = serde_json::from_str(&dir.ok(&["doctor", "--json"], "")).unwrap();
+    assert_eq!(data["ttl_seconds"], 7200);
+    let list = data["languages"].as_array().unwrap();
+    assert!(list.contains(&"python".into()) && list.contains(&"markdown".into()));
+    assert_eq!(list.contains(&"rust".into()), cfg!(feature = "syntax"));
+    let bad = Command::new(env!("CARGO_BIN_EXE_exactfold"))
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", "private-bad-runtime")
+        .env("EXACTFOLD_SESSION", "sensitive-name")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["stage"], "storage");
+    let body = report.to_string();
+    assert!(!body.contains("private-bad-runtime") && !body.contains("sensitive-name"));
+}
