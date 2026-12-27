@@ -2,7 +2,7 @@
 //! searched. There is no filesystem crawl and no additional plaintext index.
 use super::{scoped_key, session, valid_id, with_store};
 use anyhow::{Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use exactfold::{
     budget, count, input, quote,
     storage::{self, MAX_SNAPSHOTS, MISSING, Store, digest},
@@ -309,14 +309,45 @@ struct Doctor {
     #[arg(long)]
     json: bool,
 }
-pub(super) fn doctor() -> Result<String> {
+pub(super) fn doctor(code: &mut u8) -> Result<String> {
     let args = Doctor::parse_from(env::args_os().skip(1));
+    let mut stage = "session";
+    let result = inspect(&args, &mut stage);
+    if args.json && result.is_err() {
+        *code = 2;
+        // Never leak a failing path or raw session value to automation.
+        let hint = match stage {
+            "session" => "Use a UTF-8 session name.",
+            "tokenizer" => "Verify the binary and its embedded tokenizer.",
+            _ => {
+                "Check XDG_RUNTIME_DIR, private permissions and available space. Run exactfold doctor for details."
+            }
+        };
+        return Ok(format!(
+            "{}\n",
+            json!({"ok":false,"version":env!("CARGO_PKG_VERSION"),"stage":stage,"hint":hint})
+        ));
+    }
+    result
+}
+
+fn inspect(args: &Doctor, stage: &mut &'static str) -> Result<String> {
+    use exactfold::navigation::Language;
     let version = env!("CARGO_PKG_VERSION");
     let (_, kind) = session()?;
+    *stage = "tokenizer";
     ensure!(
         count("Hello, world!") == 4 && count("hello") == 1,
         "Vocabulary self-test failed"
     );
+    let languages = Language::value_variants()
+        .iter()
+        .filter(|&&lang| {
+            cfg!(feature = "syntax") || matches!(lang, Language::Python | Language::Markdown)
+        })
+        .map(|&lang| lang.as_str())
+        .collect::<Vec<_>>();
+    *stage = "storage";
     let (_, runtime) = storage::runtime()?;
     with_store(|db, _| {
         let n = db.snapshots()?.len();
@@ -331,12 +362,17 @@ pub(super) fn doctor() -> Result<String> {
         if args.json {
             Ok(format!(
                 "{}\n",
-                json!({"ok":true,"version":version,"runtime":runtime,"session":kind,
-            "encoding":"o200k_base","snapshots":n,"max_bytes":exactfold::MAX,"max_snapshots":MAX_SNAPSHOTS})
+                json!({
+                    "ok":true,"version":version,"runtime":runtime,"session":kind,
+                    "encoding":"o200k_base","snapshots":n,"max_bytes":exactfold::MAX,
+                    "max_snapshots":MAX_SNAPSHOTS,"ttl_seconds":storage::TTL_SECONDS,
+                    "languages":languages,"syntax":cfg!(feature="syntax"),
+                })
             ))
         } else {
             Ok(format!(
-                "ExactFold {version} · OK\nTokenizer o200k_base · offline\nStore {runtime} · private · read/write verified\nSession {kind} · {n} snapshots\n"
+                "ExactFold {version} · OK\nTokenizer o200k_base · offline\nStore {runtime} · private · read/write verified\nSession {kind} · {n} snapshots\nLanguages {}\n",
+                languages.join(", ")
             ))
         }
     })

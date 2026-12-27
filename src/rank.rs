@@ -16,7 +16,7 @@ macro_rules! re {
     }};
 }
 
-fn strip_ansi(s: &str) -> Cow<'_, str> {
+pub(super) fn strip_ansi(s: &str) -> Cow<'_, str> {
     if s.contains('\x1b') {
         re!(r"\x1b\[[0-9;]*m").replace_all(s, "")
     } else {
@@ -92,8 +92,23 @@ fn diagnostic(row: &Row) -> Option<(usize, bool)> {
     } else {
         Cow::Borrowed(line)
     };
-    if let Some(pos) = critical(&scan) {
-        return Some(hard(&scan).map_or((pos, false), |j| (j, true)));
+    if let Some(first) = critical(&scan) {
+        let cleaned = if pointer {
+            Cow::Borrowed(scan.as_ref())
+        } else {
+            crate::evidence::without_empty_counts(&scan)
+        };
+        let alert = if matches!(cleaned, Cow::Borrowed(_)) {
+            Some(first)
+        } else {
+            critical(&cleaned)
+        };
+        if let Some(pos) = alert {
+            return Some(hard(&cleaned).map_or((pos, false), |j| (j, true)));
+        }
+    }
+    if !pointer && let Some(pos) = crate::evidence::extra_failure(&scan) {
+        return Some((pos, true));
     }
     if pointer
         && !matches!(line, "null" | "false" | "0" | "\"\"" | "[]" | "{}")
@@ -105,7 +120,7 @@ fn diagnostic(row: &Row) -> Option<(usize, bool)> {
 }
 
 // Endpoints then breadth-first midpoints. Render in original order later.
-fn spread(items: &[usize]) -> Vec<usize> {
+pub(super) fn spread(items: &[usize]) -> Vec<usize> {
     if items.len() < 3 {
         return items.to_vec();
     }
@@ -228,6 +243,7 @@ pub struct Ranking {
     pub marks: Vec<Mark>,
     pub hits: usize,
     pub alerts: usize,
+    pub failure_evidence: bool,
     pub order: Vec<usize>,
 }
 
@@ -305,10 +321,17 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks[i].footer = true;
     }
     let groups = groups.map(|x| spread(&x));
-    let mut queue = Vec::new();
+    let mut queue = if !changed && terms.is_empty() && alerts > 0 {
+        crate::evidence::priorities(rows)
+    } else {
+        Vec::new()
+    };
+    let failure_evidence = !queue.is_empty();
     queue.extend_from_slice(&groups[0]);
     queue.extend_from_slice(&groups[1]);
-    queue.extend(groups[2].first());
+    if queue.is_empty() || !terms.is_empty() {
+        queue.extend(groups[2].first());
+    }
     queue.extend_from_slice(&footers);
     queue.extend_from_slice(&groups[2]);
     if context > 0 {
@@ -379,6 +402,7 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks,
         hits,
         alerts,
+        failure_evidence,
         order,
     }
 }

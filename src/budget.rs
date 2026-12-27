@@ -75,7 +75,7 @@ fn header(kept: &[Item], ranked: &Ranking, id: &str, scope: &str, query: bool) -
     format!("[{}]\n", fields.join(" · "))
 }
 
-fn fragment(text: &str, pivot: usize, limit: usize) -> String {
+pub(super) fn fragment(text: &str, pivot: usize, limit: usize) -> String {
     // Keep an index of UTF-8 boundaries. Never cut into a code point.
     let mut starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
     let n = starts.len();
@@ -133,7 +133,25 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
         if row.mate.is_some() {
             cap = cap.min(10.max(room.saturating_sub(5) / 2));
         } else if important > 1 && mark.important() {
-            cap = cap.min(16.max(target));
+            // A compiler location and its message form a single piece of
+            // evidence. Prefer it to two incidental context lines.
+            let diagnostic = terms.is_empty()
+                && mark.alert.is_some()
+                && (plain.contains(": error:")
+                    || plain.contains(": fatal error:")
+                    || plain.contains("): error "));
+            let floor = if diagnostic {
+                room.saturating_mul(2) / 3
+            } else {
+                16
+            };
+            cap = cap.min(floor.max(target));
+        }
+        if mark.footer && spent > 0 && ranked.failure_evidence {
+            let left = room.saturating_sub(spent);
+            if left >= 14 && left < cap {
+                cap = left.saturating_sub(4);
+            }
         }
         let mut text = format!("{prefix}{plain}\n");
         let oversized = plain.chars().count() > cap.saturating_mul(8) || count(&text) > cap;
@@ -163,7 +181,10 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
         spent += cost;
         let body = &text[prefix.len()..];
         let hit = mark.hit.is_some() && (!oversized || query_offset(body, terms).is_some());
-        let alert = mark.alert.is_some() && (!oversized || critical(body).is_some());
+        let alert = mark.alert.is_some()
+            && (!oversized
+                || critical(body).is_some()
+                || crate::evidence::extra_failure(body).is_some());
         items.push(Item {
             index: i,
             text,
@@ -193,6 +214,20 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
 
 pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String> {
     ensure!(limit >= MIN, "--budget must be at least {MIN}");
+    if opts.first == 1
+        && opts.structured
+        && opts.terms.is_empty()
+        && opts.old.is_none()
+        && !opts.missing
+        && opts.note.is_empty()
+        && opts.outline.is_none()
+        && opts.spans.is_none()
+        && s.starts_with("diff --git ")
+        && let Some(view) = crate::patch::preview(s, id, limit)
+    {
+        ensure!(count(&view) <= limit, "Budget exceeded");
+        return Ok(view);
+    }
     let mut scope = String::new();
     let mut pointers = false;
     let rows = if let Some((old_id, before)) = opts.old {

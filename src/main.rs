@@ -452,7 +452,7 @@ fn main() -> ExitCode {
         Some("save") => recall::save(),
         Some("recent") => recall::recent(),
         Some("find") => recall::find(),
-        Some("doctor") => recall::doctor(),
+        Some("doctor") => recall::doctor(&mut code),
         _ => run(Args::parse()),
     };
     let failure = if code == 0 { 2 } else { code };

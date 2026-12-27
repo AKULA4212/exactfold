@@ -35,8 +35,10 @@ impl<'a> Row<'a> {
     }
 }
 pub mod budget;
+mod evidence;
 mod markdown;
 pub mod navigation;
+mod patch;
 pub mod python;
 mod rank;
 pub mod render;

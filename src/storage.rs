@@ -34,7 +34,8 @@ pub fn unchanged(id: &str) -> String {
     format!("[unchanged · exactfold get {id}]\n")
 }
 
-const TTL: f64 = 7200.;
+pub const TTL_SECONDS: u64 = 7200;
+const TTL: f64 = TTL_SECONDS as f64;
 pub const MAX_SNAPSHOTS: usize = 256;
 
 /// Never fall back from an explicitly configured or unsafe runtime directory.
@@ -386,7 +387,11 @@ impl Store<'_> {
     }
 
     pub fn report(&self, all: bool, json: bool) -> Result<String> {
-        let mut stmt=self.db.prepare("SELECT mode,sum(calls),sum(src),sum(dst) FROM metrics WHERE ns=? OR ? GROUP BY mode ORDER BY mode")?;
+        let mut stmt = self.db.prepare(
+            "SELECT mode,sum(calls),sum(src),sum(dst) FROM metrics
+              WHERE ns=? OR ? GROUP BY mode ORDER BY mode",
+        )?;
+        let mut checkpoints = 0i64;
         let mut query = stmt.query(params![self.ns, all])?;
         let mut result = String::from("o200k_base | calls | source | shown (incl. reads)\n");
         let (mut calls, mut source, mut shown, mut reads, mut direct) =
@@ -402,22 +407,25 @@ impl Store<'_> {
             if read {
                 reads += b;
             }
-            if !matches!(
+            // Positive list: an explicit selection or newly introduced
+            // command cannot inflate savings attributed to ordinary filtering.
+            if matches!(
                 mode.as_str(),
-                "read"
-                    | "baseline"
-                    | "matches"
-                    | "preview"
-                    | "python subset"
-                    | "python outline"
-                    | "JSON selection"
-                    | "save"
-                    | "run/failure"
-            ) && !read
-                && !mode.starts_with("watch/")
-                && !mode.starts_with("pack/")
-            {
+                "raw"
+                    | "runs"
+                    | "prefix"
+                    | "numeric"
+                    | "numbered"
+                    | "repeat"
+                    | "paths"
+                    | "series"
+                    | "JSON"
+                    | "JSONL"
+            ) {
                 direct += a - b;
+            }
+            if matches!(mode.as_str(), "baseline" | "save") {
+                checkpoints += a;
             }
             writeln!(result, "{mode} {n} {a} {b}")?;
             let label = serde_json::to_string(&mode)?;
@@ -426,16 +434,21 @@ impl Store<'_> {
             ));
         }
         let delta = source - shown;
+        let adjusted = delta - checkpoints;
         if json {
             let modes = modes.join(", ");
             return Ok(format!(
-                r#"{{"encoding": "o200k_base", "modes": {{{modes}}}, "totals": {{"calls": {calls}, "delta": {delta}, "ordinary_filter_delta": {direct}, "read_tokens": {reads}, "shown": {shown}, "source": {source}}}}}
+                r#"{{"encoding": "o200k_base", "modes": {{{modes}}}, "totals": {{"calls": {calls}, "checkpoint_source": {checkpoints}, "delta": {delta}, "delta_without_checkpoint_credit": {adjusted}, "ordinary_filter_delta": {direct}, "read_tokens": {reads}, "shown": {shown}, "source": {source}}}}}
 "#
             ));
         }
         writeln!(
             result,
             "Full input minus emitted text: {delta} tokens (includes {reads} restored)."
+        )?;
+        writeln!(
+            result,
+            "Excluding save and baseline inputs, including their receipts: {adjusted} tokens."
         )?;
         writeln!(
             result,

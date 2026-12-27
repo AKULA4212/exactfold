@@ -87,6 +87,7 @@ impl Language {
 
     pub fn source(self, s: &str, names: &[String], related: bool) -> Result<Source> {
         for name in names {
+            crate::input::validate(name)?;
             ensure!(
                 !name.trim().is_empty()
                     && name.len() <= 4096
