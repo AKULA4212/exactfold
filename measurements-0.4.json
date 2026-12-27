@@ -1,0 +1,364 @@
+{
+  "encoding": "o200k_base",
+  "versions": [
+    "0.3.0",
+    "0.4.0"
+  ],
+  "method": "BENCHMARKS.md",
+  "mixed": {
+    "0.3.0": {
+      "ordinary": {
+        "all": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 4197233,
+          "gross": 109827,
+          "changed": 709,
+          "partial": 0,
+          "pipe_tokens": 18636,
+          "full_read_tokens": 570574,
+          "five_line_read_tokens": 104550,
+          "net": 91191,
+          "net_at_10_percent": 34133.6,
+          "net_at_10_percent_five_lines": 80736.0
+        },
+        "early": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 2078569,
+          "gross": 62880,
+          "changed": 444,
+          "partial": 0,
+          "pipe_tokens": 10893,
+          "full_read_tokens": 299204,
+          "five_line_read_tokens": 74411,
+          "net": 51987,
+          "net_at_10_percent": 22066.6,
+          "net_at_10_percent_five_lines": 44545.9
+        },
+        "late": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 2118664,
+          "gross": 46947,
+          "changed": 265,
+          "partial": 0,
+          "pipe_tokens": 7743,
+          "full_read_tokens": 271370,
+          "five_line_read_tokens": 30139,
+          "net": 39204,
+          "net_at_10_percent": 12067.0,
+          "net_at_10_percent_five_lines": 36190.1
+        }
+      },
+      "budget_400": {
+        "all": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 1635542,
+          "gross": 2671518,
+          "changed": 3128,
+          "partial": 2872,
+          "pipe_tokens": 43484,
+          "full_read_tokens": 3874071,
+          "five_line_read_tokens": 816127,
+          "net": 2628034,
+          "net_at_10_percent": 2240626.9,
+          "net_at_10_percent_five_lines": 2546421.3
+        },
+        "early": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 945628,
+          "gross": 1195821,
+          "changed": 1692,
+          "partial": 1530,
+          "pipe_tokens": 25417,
+          "full_read_tokens": 1846917,
+          "five_line_read_tokens": 364201,
+          "net": 1170404,
+          "net_at_10_percent": 985712.3,
+          "net_at_10_percent_five_lines": 1133983.9
+        },
+        "late": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 689914,
+          "gross": 1475697,
+          "changed": 1436,
+          "partial": 1342,
+          "pipe_tokens": 18067,
+          "full_read_tokens": 2027154,
+          "five_line_read_tokens": 451926,
+          "net": 1457630,
+          "net_at_10_percent": 1254914.6,
+          "net_at_10_percent_five_lines": 1412437.4
+        }
+      }
+    },
+    "0.4.0": {
+      "ordinary": {
+        "all": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 4114783,
+          "gross": 192277,
+          "changed": 1191,
+          "partial": 0,
+          "pipe_tokens": 18636,
+          "full_read_tokens": 1065992,
+          "five_line_read_tokens": 237529,
+          "net": 173641,
+          "net_at_10_percent": 67041.8,
+          "net_at_10_percent_five_lines": 149888.1
+        },
+        "early": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 2043617,
+          "gross": 97832,
+          "changed": 667,
+          "partial": 0,
+          "pipe_tokens": 10893,
+          "full_read_tokens": 492260,
+          "five_line_read_tokens": 120503,
+          "net": 86939,
+          "net_at_10_percent": 37713.0,
+          "net_at_10_percent_five_lines": 74888.7
+        },
+        "late": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 2071166,
+          "gross": 94445,
+          "changed": 524,
+          "partial": 0,
+          "pipe_tokens": 7743,
+          "full_read_tokens": 573732,
+          "five_line_read_tokens": 117026,
+          "net": 86702,
+          "net_at_10_percent": 29328.8,
+          "net_at_10_percent_five_lines": 74999.4
+        }
+      },
+      "budget_400": {
+        "all": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 1629192,
+          "gross": 2677868,
+          "changed": 3208,
+          "partial": 2834,
+          "pipe_tokens": 43484,
+          "full_read_tokens": 3899598,
+          "five_line_read_tokens": 829809,
+          "net": 2634384,
+          "net_at_10_percent": 2244424.2,
+          "net_at_10_percent_five_lines": 2551403.1
+        },
+        "early": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 941866,
+          "gross": 1199583,
+          "changed": 1745,
+          "partial": 1503,
+          "pipe_tokens": 25417,
+          "full_read_tokens": 1863460,
+          "five_line_read_tokens": 373366,
+          "net": 1174166,
+          "net_at_10_percent": 987820.0,
+          "net_at_10_percent_five_lines": 1136829.4
+        },
+        "late": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 687326,
+          "gross": 1478285,
+          "changed": 1463,
+          "partial": 1331,
+          "pipe_tokens": 18067,
+          "full_read_tokens": 2036138,
+          "five_line_read_tokens": 456443,
+          "net": 1460218,
+          "net_at_10_percent": 1256604.2,
+          "net_at_10_percent_five_lines": 1414573.7
+        }
+      }
+    }
+  },
+  "independent_0_4": {
+    "assumptions": {
+      "full_restore_rate": 0.1,
+      "include_cost_report": false,
+      "large_only_knows_input_size": true,
+      "pipe_suffix": true,
+      "recent": false
+    },
+    "budget": 400,
+    "encoding": "o200k_base",
+    "inputs": 6212,
+    "rows": 6212,
+    "skipped": {
+      "empty": 0,
+      "incomplete_or_unknown": 0,
+      "malformed": 0,
+      "other": 0,
+      "oversized": 0,
+      "rejected": 0
+    },
+    "source": 4307060,
+    "views": [
+      {
+        "break_even_full_restore_percent": 14.32623832100137,
+        "calls": 6212,
+        "changed": 773,
+        "full_restore_tokens": 806576,
+        "net": 115552,
+        "net_at_10_percent": 34894.399999999994,
+        "partial": 0,
+        "pipe_tokens": 18636,
+        "shown": 4172872,
+        "view": "ordinary"
+      },
+      {
+        "break_even_full_restore_percent": 67.90090886613739,
+        "calls": 6212,
+        "changed": 3078,
+        "full_restore_tokens": 3862505,
+        "net": 2622676,
+        "net_at_10_percent": 2236425.5,
+        "partial": 2875,
+        "pipe_tokens": 43484,
+        "shown": 1640900,
+        "view": "capped"
+      },
+      {
+        "break_even_full_restore_percent": 69.05429111703461,
+        "calls": 2935,
+        "changed": 2935,
+        "full_restore_tokens": 3818691,
+        "net": 2636970,
+        "net_at_10_percent": 2255100.9,
+        "partial": 2875,
+        "pipe_tokens": 20545,
+        "shown": 1649545,
+        "view": "large only"
+      }
+    ]
+  },
+  "timing_ms_in_version_order": {
+    "count": [
+      {
+        "mean_cpu_ms": 0.842,
+        "n": 100,
+        "p50_ms": 0.837,
+        "p95_ms": 1.1058
+      },
+      {
+        "mean_cpu_ms": 1.3006,
+        "n": 100,
+        "p50_ms": 1.3039,
+        "p95_ms": 1.5585
+      }
+    ],
+    "full_get": [
+      {
+        "mean_cpu_ms": 1.3664,
+        "n": 100,
+        "p50_ms": 1.3818,
+        "p95_ms": 1.6254
+      },
+      {
+        "mean_cpu_ms": 2.1396,
+        "n": 100,
+        "p50_ms": 2.1609,
+        "p95_ms": 2.4885
+      }
+    ],
+    "preview": [
+      {
+        "mean_cpu_ms": 10.4622,
+        "n": 100,
+        "p50_ms": 10.564,
+        "p95_ms": 11.1241
+      },
+      {
+        "mean_cpu_ms": 7.7626,
+        "n": 100,
+        "p50_ms": 7.8258,
+        "p95_ms": 8.5112
+      }
+    ],
+    "python_definition": [
+      {
+        "mean_cpu_ms": 11.1751,
+        "n": 100,
+        "p50_ms": 11.2815,
+        "p95_ms": 11.9074
+      },
+      {
+        "mean_cpu_ms": 4.0506,
+        "n": 100,
+        "p50_ms": 4.0965,
+        "p95_ms": 4.5661
+      }
+    ],
+    "rust_source": [
+      {
+        "mean_cpu_ms": 2.99,
+        "n": 100,
+        "p50_ms": 3.0134,
+        "p95_ms": 3.3892
+      },
+      {
+        "mean_cpu_ms": 2.6729,
+        "n": 100,
+        "p50_ms": 2.7081,
+        "p95_ms": 2.9866
+      }
+    ],
+    "short": [
+      {
+        "mean_cpu_ms": 0.9438,
+        "n": 100,
+        "p50_ms": 0.9351,
+        "p95_ms": 1.1703
+      },
+      {
+        "mean_cpu_ms": 1.038,
+        "n": 100,
+        "p50_ms": 1.0259,
+        "p95_ms": 1.2925
+      }
+    ],
+    "unchanged": [
+      {
+        "mean_cpu_ms": 2.1756,
+        "n": 100,
+        "p50_ms": 2.2355,
+        "p95_ms": 2.4968
+      },
+      {
+        "mean_cpu_ms": 2.4794,
+        "n": 100,
+        "p50_ms": 2.5356,
+        "p95_ms": 2.8537
+      }
+    ],
+    "version": [
+      {
+        "mean_cpu_ms": 0.2918,
+        "n": 100,
+        "p50_ms": 0.2965,
+        "p95_ms": 0.4172
+      },
+      {
+        "mean_cpu_ms": 0.3792,
+        "n": 100,
+        "p50_ms": 0.3834,
+        "p95_ms": 0.5337
+      }
+    ]
+  }
+}

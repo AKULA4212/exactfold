@@ -1,75 +1,94 @@
-# ExactFold 0.3.0 performance and compatibility
+# ExactFold 0.4.0 measurements
 
-**Same emitted bytes in 1,596 paired comparisons.** This release cuts local processing time. It does not change model billing, rewrite chats or increase the subscription limit.
+[Public checks and reproduction commands](benchmarks/README.md) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.4.0/measurements-0.4.json) · [Previous 0.3.0 measurements](https://github.com/AKULA4212/exactfold/blob/v0.3.0/BENCHMARKS.md)
 
-[Source build](BUILD.md) · [Raw aggregate counters](measurements.json) · [Русский](README.ru.md#что-удалось-измерить)
+**What improves most depends on the task.** Repeated reports favor a stored baseline. A hard cap helps keep large output out of an agent transcript and can omit evidence. On short, unrelated commands, even the pipe can cost more than it saves. The figures below count `o200k_base` text including headers. They do not measure a subscription, prompt caching, retrieval by a model or task success.
 
-## Replays of real tool output
+## Same 6,212 tool outputs, two releases
 
-Two private session windows provided 798 eligible text results. Each ran through both executables in two modes. Every row below includes startup. The Python tokenizer already had its dictionary on disk. A lower time is better.
+This local comparison included **4,307,060 original text tokens**. Both Linux x86-64 CLIs received the same results in order and in separate temporary stores. Python `tiktoken` independently counted the original and emitted text. For every changed view, the harness required its recovery ID and used `get ID` to compare the original bytes. The verification reads are excluded from the output totals and modeled separately below.
 
-| Window | Mode | Identical outputs | Input tokens | Emitted by either version | Python median | Rust median | Python p95 | Rust p95 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| A | Ordinary | 556/556 | 256,290 | 249,397 | 268.96 ms | 3.33 ms | 312.93 ms | 4.85 ms |
-| B | Ordinary | 242/242 | 135,251 | 127,398 | 262.08 ms | 3.37 ms | 315.26 ms | 6.76 ms |
-| A | `-b 400` | 556/556 | 256,290 | 144,217 | 260.25 ms | 4.01 ms | 355.67 ms | 6.43 ms |
-| B | `-b 400` | 242/242 | 135,251 | 55,903 | 266.22 ms | 4.20 ms | 296.00 ms | 8.27 ms |
-
-* **Ordinary filtering.** Across both windows the sum of CLI times was 214.471 s for Python and 2.608 s for Rust (82.2×). The filter emitted 376,795 out of 391,541 text tokens, a gross reduction of 3.77% for both versions.
-* **Explicit 400-token cap.** The corresponding times were 215.966 s and 3.263 s (66.2×). The views contained 200,120 tokens, a 48.89% reduction. Some information is deliberately omitted. The same 798 results were used again, so these rows are not additional independent samples.
-* **Retrieval.** For every output different from its source, the test fetched the snapshot by ID and compared its bytes with the input. All 816 checks passed, 408 per implementation across the two modes. These extra verification reads were excluded from the timing and emitted-token columns.
-
-These are time sums for a single CLI on one machine. They exclude command production, model inference, network latency and user decisions. Token counts cover emitted text and headers. Additional commands and reads can cost more than the filter saved. The results are not predictions of real subscription usage or answer quality.
-
-### Method
-
-[compare.py](compare.py) launches a new process per input. It alternates which version goes first, feeds the same UTF-8 bytes to both, captures stdout and checks each token ledger against Python tiktoken. The two isolated SQLite directories live on the same runtime filesystem. The harness ages recent matches using the source timestamps and resets them at each compaction. Each window has one working-directory scope. One input in window B failed the reference validation and was excluded in both modes. Raw session data is private. The measurements can be repeated on other local inputs, and their distribution will differ.
-
-The host ran Linux x86-64 on a Ryzen 5 7500F. The reference was ExactFold 0.2.1, CPython 3.11.16, tiktoken 0.14.0. The comparison used the static Rust 0.3.0 release build with the same o200k_base vocabulary. Tests shared the machine with other activity. Exact timings fluctuate.
-
-## Individual workflows
-
-[bench_cli.py](bench_cli.py) performs one warmup, then ten timed pairs per workload. Each program is a fresh process. Times are medians, with stdout equality required. Where a previous snapshot is needed, setup is excluded from that operation's time. Its receipt and restored text are separate costs in [measurements.json](measurements.json).
-
-| Task | Python | Rust | Ratio | Shown tokens |
+| Mode | Output | Reduction | Changed views | Partial previews |
 |---|---:|---:|---:|---:|
-| Python definition | 296.08 ms | 13.52 ms | 21.9× | 319 |
-| Python outline | 289.73 ms | 12.87 ms | 22.5× | 288 |
-| Git revision comparison | 282.88 ms | 12.79 ms | 22.1× | 569 |
-| Test log preview | 277.52 ms | 6.25 ms | 44.4× | 196 |
-| Test log query | 270.04 ms | 3.82 ms | 70.8× | 98 |
-| Package list | 289.31 ms | 7.01 ms | 41.3× | 20,537 |
-| Package preview | 293.51 ms | 9.08 ms | 32.3× | 396 |
-| Unchanged packages | 36.98 ms | 3.48 ms | 10.6× | 18 |
-| Full package recall | 30.44 ms | 1.71 ms | 17.9× | 20,537 |
-| Cargo JSON pointer | 255.25 ms | 3.81 ms | 66.9× | 23 |
-| Synthetic unchanged 12k | 113.42 ms | 7.21 ms | 15.7× | 18 |
-| Synthetic changes 12k | 396.99 ms | 14.72 ms | 27.0× | 309 |
-| Synthetic recall 12k | 35.86 ms | 3.44 ms | 10.4× | 250,923 |
+| 0.3.0 ordinary | 4,197,233 | 2.55% | 709 | 0 |
+| 0.4.0 ordinary | 4,114,783 | 4.46% | 1,191 | 0 |
+| 0.3.0 with `-b 400` | 1,635,542 | 62.03% | 3,128 | 2,872 |
+| 0.4.0 with `-b 400` | 1,629,192 | 62.17% | 3,208 | 2,834 |
 
-Python tasks use the repository's 0.2.1 source, including the `validate` definition. The Git comparison uses that source in tags v0.2.0 and v0.2.1. Test logs are from the existing verbose unittest suite. Package inventory uses `pacman -Q`. The JSON Pointer targets the package name in local Cargo metadata. The final three rows use a generated 12,000-line report, not a private log. “Full recall” returns all original bytes.
+The cap itself accounts for most of the reduction. A more interesting difference at a fixed budget is **which facts remain visible** in the [patch and diagnostic checks](benchmarks/README.md).
 
-A separate Linux `wait4` measurement recorded the median peak resident size of a single child over nine runs. The short log, Python definition, package preview and test preview used 102.8–104.2 MiB under Python and 8.1–9.9 MiB under Rust. The host editor and model are outside this measurement.
+### Charge the commands and the follow-up reads
 
-## Reproduce
+The ordinary suffix ` | exactfold` cost three tokens per call. ` | exactfold -b 400` cost seven. Each scenario pays the suffix on all 6,212 calls. The last two columns assume a 10% chance of rereading each changed view, charging the retrieval command and the returned text. The five-line scenario reads up to five lines near the middle of the result. It assumes their location is known.
 
-Run the [reference environment setup](README.md#test-on-your-own-workload) first. Use a full checkout with both earlier tags. The two optional log tasks require an existing verbose test log.
+| Mode | Net tokens before reads | With full reads | With five-line reads |
+|---|---:|---:|---:|
+| 0.3.0 ordinary | 91,191 | 0.79% | 1.87% |
+| 0.4.0 ordinary | 173,641 | 1.56% | 3.48% |
+| 0.3.0 capped | 2,628,034 | 52.02% | 59.12% |
+| 0.4.0 capped | 2,634,384 | 52.11% | 59.24% |
+
+For example, the new ordinary filter saves 192,277 output tokens. Subtract 18,636 for the pipes and 10% of the 1,065,992 tokens needed to reopen every changed result. The estimate is 67,041.8 tokens, or 1.56% of the original. If the largest results are reopened most often, costs can be higher. Command envelopes, model replies, caching and the price of reading this report are excluded.
+
+### Scope and exclusions
+
+The private sample consists of tool results recorded before this release work. It includes code, diagnostics, listings, patches and other mixed text. Recognized script envelopes were stripped. Empty output, unfamiliar envelopes, known truncations and inputs rejected by the reference validator were excluded. The new guard refused one further result containing terminal controls. It was excluded from both sides. The tokenizer matched on all 6,212 common inputs. No recorded command was executed.
+
+Each source session was treated as one working directory. Recent-line history was aged on the source timeline and reset at compaction. The early group contained 3,631 results and informed development. On the later 2,581 results alone, ordinary reduction was 2.17% in 0.3.0 and 4.36% in 0.4.0. These are local observations from one installation. Inputs remain private. The public scripts below let others evaluate separate workloads.
+
+### Check your own distribution
 
 ```bash
-.venv/bin/python -m unittest -v >tests.log 2>&1
-.venv/bin/python bench_cli.py .venv/bin/exactfold target/release/exactfold --test-log tests.log
-.venv/bin/python compare.py .venv/bin/exactfold target/release/exactfold /path/to/rollout.jsonl
-.venv/bin/python compare.py .venv/bin/exactfold target/release/exactfold /path/to/rollout.jsonl --budget 400
+exactfold cost --demo
+exactfold cost --replay --json approved-results.jsonl
+exactfold cost --replay --html approved-results.jsonl > results.html
 ```
 
-Only run these commands on a trusted checkout and non-sensitive data you can process locally. Each executable receives the selected text, and temporary snapshots are unencrypted. Captured commands are never rerun.
+`cost --replay` starts each result independently, so it cannot reuse a recent block. On the same accepted inputs using this policy, 0.4.0 emitted **4,172,872** ordinary tokens and **1,640,900** capped tokens. The aggregate report matched 12,424 separate CLI invocations with `--independent` across the two policies. A third scenario charges the capped suffix only on the 2,935 inputs over 400 tokens. It assumes sizes are known in advance. See [input formats and exclusions](benchmarks/README.md#profile-local-outputs-without-writing-a-snapshot).
 
-## What was checked
+## Evidence and comparisons
 
-* The original 94 Python tests passed. [parity.py](parity.py) re-runs those tests and compares the relevant functions with a Rust test process, including 58 command-line cases and over 10,000 token count comparisons. Python-specific mocks and replay internals still run in Python.
-* The 19 native tests cover token fixtures, JSON number spellings and pointers, Python source selection, sparse comparisons, concurrent sessions, permissions, cache limits, corrupt snapshots and expiry. Run `cargo test --locked --release`.
-* In a separate round-trip check, 5,000 randomized line diffs and 5,000 long-line replacements reconstructed the exact updated text. Both versions read each other's snapshots in temporary sessions, including a 4 MiB input and a 100,000-line input.
-* A build-time digest covers the 199,998 ordered tokens. Additional checks compared ordinary token counts across mixed scripts, whitespace, code and constructed samples with each nonzero Unicode scalar. Finite tests cannot establish equivalence for all strings.
-* A Linux sandbox with no network, system libraries, home directory or Python installation successfully ran `init`, `--count`, Python and JSON selection, comparison and full recall. With no tokenizer cache, Rust works immediately where Python requires initialization.
+| Task | Result | Limitation |
+|---|---|---|
+| 252 historical Git patches | At 400 tokens, 428 of 467 file targets were visible, up from 336 | A path and one whole distinctive change score a hit. Review the full patch before approval. |
+| 12 pytest reports with standard-library failures | At 120 tokens, 53 of 72 facts were visible, up from 39 | Multiple simultaneous errors can crowd out locations. Even at 400, two facts were missing. |
+| 240 checks of four files | `pack --delta` used 26,084 tokens including commands and showed 32/32 changes. Four 0.3.0 watches used 35,319 and showed 24/32. | 214 refreshes had no edit. Native Git used 14,021 tokens when both versions were in history. |
+| 41 pairs of retained snapshots | All 41 complete comparisons reconstructed the current bytes. The comparisons and commands used 23,007 tokens against 335,477 to read both versions. | The two snapshots already existed. At 400 tokens, eight comparisons became partial. |
+| 21 Python definitions through MCP | 5,392 tokens including a single tool schema, compared with 46,371 for the files | With exact line ranges known, `sed` needed only 4,349 tokens. Client framing is separate. |
 
-The parsers and Unicode libraries differ. Pathological Python input is bounded before parsing. JSON nesting beyond 256 levels falls back to text or returns an explicit selection error. Preview ranking is heuristic. Check the original before concluding that information is absent.
+[Run the public checks](benchmarks/README.md) for fixed project revisions, exclusions, independent decoders and measurements against Git and RTK. Use trusted tools and fixtures. The failure checks run deliberate failures, including tests against mutated temporary copies of the Python reference. The Git history checks read patches and blobs without running code from those projects.
+
+## Fresh-process speed
+
+One Linux x86-64 run of [timing.py](https://github.com/AKULA4212/exactfold/blob/v0.4.0/benchmarks/timing.py) used 100 measured launches per case per binary, in paired randomized order after five warm-ups. Values are median / 95th percentile in milliseconds. The source files are those in this release. The log has 2,500 generated rows. Standard output goes to `/dev/null`.
+
+| Task | 0.3.0 | 0.4.0 |
+|---|---:|---:|
+| Print version | 0.30 / 0.42 | 0.38 / 0.53 |
+| Short text | 0.94 / 1.17 | 1.03 / 1.29 |
+| Count `src/render.rs` | 0.84 / 1.11 | 1.30 / 1.56 |
+| View `src/runner.rs` | 3.01 / 3.39 | 2.71 / 2.99 |
+| Select one Python definition | 11.28 / 11.91 | 4.10 / 4.57 |
+| Log preview, cap 400 | 10.56 / 11.12 | 7.83 / 8.51 |
+| Check an unchanged log | 2.24 / 2.50 | 2.54 / 2.85 |
+| Read the full log back | 1.38 / 1.63 | 2.16 / 2.49 |
+
+The new release was faster on the definition, preview and Rust file view. Short calls, counting and retrieving the entire log took longer. Results vary with CPU load, filesystem cache and storage. The new static binaries include extra language parsers. ARM64 performance has not been measured on native hardware.
+
+## Release verification
+
+The release passed 121 native Rust tests and 116 tests with optional grammars disabled. The Python compatibility harness ran 94 reference tests with explicit checks for changed counter behavior and new accounting fields. It included 10,408 token counts. The Python 0.2.1 implementation remains a test oracle for the original feature set. [Build instructions](BUILD.md) cover the native checks.
+
+On Linux x86-64 with QEMU 11.1.3, 35 ARM64 Rust tests passed. The [cross-architecture check](https://github.com/AKULA4212/exactfold/blob/v0.4.0/benchmarks/architectures.py) ran 106 CLI comparisons with identical standard output, errors and expected exit status. Two separate builds produced matching executable bytes for each target.
+
+For the optional compatibility suite, use Python 3.11 or later with `tiktoken`. Initializing the Python reference can download its vocabulary. The Rust executable is self-contained.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install tiktoken==0.14.0
+.venv/bin/python exactfold.py init
+cargo build --release --locked --bin exactfold --example parity
+.venv/bin/python parity.py target/release/exactfold target/release/examples/parity
+```
+
+[measurements.json](https://github.com/AKULA4212/exactfold/blob/v0.4.0/measurements.json) contains the historical 0.3.0 comparison with Python. Use [measurements-0.4.json](https://github.com/AKULA4212/exactfold/blob/v0.4.0/measurements-0.4.json) for the two native releases.
