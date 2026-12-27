@@ -47,10 +47,11 @@ Each example is a tool argument object. Supply a relative `path` and at most one
 ```
 ```json
 {"path":"large.json","chars":"151:310"}
+{"path":"review.patch","symbol":"src/main.rs","budget":300}
 ```
 
 - No selector returns the full source if it fits. A `preview` is partial.
-- `outline` lists definitions or Markdown headings with source ranges. `symbol` selects a name or heading. Language detection uses the filename. A numbered outline row like `~3|42-55 fn open` refers to source lines 42 through 55.
+- `outline` lists definitions, Markdown headings or Git patch sections with source ranges. `symbol` selects a name, heading or exact path as displayed in a .patch or .diff outline. A patch path selects text inside that file and never opens a second file. Language detection uses the filename. A numbered outline row like `~3|42-55 fn open` refers to source lines 42 through 55.
 - `query` searches for a case-insensitive literal with context. `pointer` selects a compact JSON value. These views and code selections can also produce a marked preview.
 - `lines` and `chars` take an inclusive range from 1. Lines include their original line endings. Characters are Unicode scalar values across the whole file, including CR and LF separately. These two selectors fail if out of bounds or over budget. They never clip an exact range.
 - `rev` is the first 16 hexadecimal digits of SHA-256 over the **entire file**. Pass the value from a previous header, replacing the example above. Each call opens and validates the source again. A mismatch fails without returning the changed contents. Refresh your outline before using its line numbers. This short revision only checks freshness. It provides no authentication or archival storage. It creates no `exactfold get` snapshot.
