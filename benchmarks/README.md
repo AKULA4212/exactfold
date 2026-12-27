@@ -85,6 +85,40 @@ git clone -q --no-checkout --depth=150 --branch v1.7.9 https://github.com/axios/
 
 `readback.py` reports both releases in argument order. `first` charges the output and pipe. `read_on_miss` also charges one complete retrieval on any patch missing a target. That scenario requires the answer key. `read_after_preview` instead charges one complete retrieval for every patch with a partial preview. The counts include the retrieval command. A hit checks just one distinctive change per eligible file. Seeing all targets does not imply a complete review.
 
+## Check ten projects
+
+After publishing 0.4.1 we repeated the signed edit check on the original four histories and six additional repositories. We used the released x86-64 executable without code changes. Each history contributed 100 first-parent comparisons before exclusions. The project links identify the exact starting commits. [Aggregate JSON](https://github.com/AKULA4212/exactfold/blob/main/benchmarks/ten-projects.json) includes the exclusion counts for each project.
+
+| Project | Patches checked | Changed rows | Git -U3 | Git -U0 | `--changes` with pipe | Cheaper than -U0 |
+|---|---:|---:|---:|---:|---:|---:|
+| [requests](https://github.com/psf/requests/commit/b25c87d7cb8d6a18a37fa12442b5f883f9e41741) | 85 | 1,582 | 45,445 | 33,590 | 28,316 | 85 |
+| [ripgrep](https://github.com/BurntSushi/ripgrep/commit/4649aa9700619f94cf9c66876e9549d83420e16c) | 92 | 1,594 | 54,759 | 43,939 | 35,438 | 92 |
+| [express](https://github.com/expressjs/express/commit/cd7d4397c398a3f3ecadeaf9ef6ac1377bd414c4) | 75 | 3,343 | 78,965 | 62,499 | 50,882 | 72 |
+| [axios](https://github.com/axios/axios/commit/b2cb45d5a533a5465c99559b16987e4d5fc08cbc) | 68 | 2,401 | 53,936 | 46,039 | 40,656 | 68 |
+| [chi](https://github.com/go-chi/chi/commit/71307f9b7e4e9527638bc951c42b782cd1560331) | 95 | 2,474 | 47,434 | 38,328 | 31,774 | 95 |
+| [hiredis](https://github.com/redis/hiredis/commit/ccad7ebaf99310957004661d1c5f82d2a33ebd10) | 92 | 2,960 | 68,313 | 53,880 | 47,296 | 91 |
+| [flask](https://github.com/pallets/flask/commit/7fff56f5172c48b6f3aedf17ee14ef5c2533dfd1) | 83 | 6,984 | 239,709 | 209,548 | 189,579 | 83 |
+| [bat](https://github.com/sharkdp/bat/commit/25f4f96ea3afb6fe44552f3b38ed8b1540ffa1b3) | 92 | 3,334 | 78,897 | 60,858 | 49,454 | 92 |
+| [ky](https://github.com/sindresorhus/ky/commit/f9a9f3889752d033f06335868fc44877fca04953) | 97 | 2,788 | 67,856 | 50,057 | 39,502 | 68 |
+| [jq](https://github.com/jqlang/jq/commit/71c2ab509a8628dbbad4bc7b3f98a64aa90d3297) | 89 | 11,164 | 249,718 | 221,739 | 205,641 | 89 |
+| **All ten** | 868 | 38,624 | 985,032 | 820,477 | 718,538 | 835 |
+
+The three token columns count text sent on the first read. All 38,624 changed rows in the 868 supported patches matched their signs and coordinates. Including 4,340 tokens for the filter, the output cost 27.1% less than `-U3` and 12.4% less than `-U0` overall. The filter cost less than `-U3` on all 868. On 33 patches `-U0` was as cheap or cheaper, including 29 in ky. The review view omits unchanged code. We did not score comprehension or charge for extra reads in this comparison.
+
+Of the remaining 132 comparisons, 21 were binary or over 1 MiB, 72 lacked a qualifying target and 37 were refused by input checks. The bat commits [9f1c62b](https://github.com/sharkdp/bat/commit/9f1c62b013ba86c6093fb2d392d904d88243077f) and [3407bf4](https://github.com/sharkdp/bat/commit/3407bf4bf646de2bc2146b7a07811ed81138f66a) contained embedded terminal color sequences. `--no-color` controls Git's formatting. It cannot remove escape bytes in the file contents. `--changes` rejects these patches explicitly.
+
+Use the four clones from the previous sections. The six additional commands only fetch Git history. No project programs are run.
+
+```sh
+git clone -q --no-checkout --depth=150 --branch v5.2.1 https://github.com/go-chi/chi.git chi
+git clone -q --no-checkout --depth=150 --branch v1.3.0 https://github.com/redis/hiredis.git hiredis
+git clone -q --no-checkout --depth=150 --branch 3.1.1 https://github.com/pallets/flask.git flask
+git clone -q --no-checkout --depth=150 --branch v0.25.0 https://github.com/sharkdp/bat.git bat
+git clone -q --no-checkout --depth=150 --branch v1.7.5 https://github.com/sindresorhus/ky.git ky
+git clone -q --no-checkout --depth=150 --branch jq-1.7.1 https://github.com/jqlang/jq.git jq
+.venv/bin/python benchmarks/git_edits.py "$new" requests ripgrep express axios chi hiredis flask bat ky jq
+```
+
 ## Count the same text independently
 
 ```sh
@@ -188,7 +222,8 @@ For files already in Git, a narrower operation was cheaper. The same 240 `git di
 
 ```bash
 # After cargo build --locked. Point the two directories at your local packages.
-mods="$(npm root -g)/npm/node_modules"
+npm_cli=$(readlink -f "$(command -v npm)")
+mods="$(dirname "$(dirname "$npm_cli")")/node_modules"
 registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
 .venv/bin/python benchmarks/windows.py "$new" \
   "$mods"/{glob,tar}/dist/{commonjs,esm}/index.min.js \
@@ -196,7 +231,7 @@ registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
   "$registry"/*/tree-sitter-{bash,c,cpp,go,java,javascript,lua,rust}-*/src/{grammar,node-types}.json
 ```
 
-One run used five minified JavaScript bundles from glob 13.0.6, tar 7.5.22 and diff 8.0.4, plus 16 grammar and node type files from the versions in Cargo.lock. The script reserializes JSON without indentation. A registry with several versions may produce different totals.
+The example locates npm through its executable because a custom global prefix may point elsewhere. If your distribution separates npm dependencies, point `mods` at the directory containing `glob`, `tar` and `diff`. One run used five minified JavaScript bundles from glob 13.0.6, tar 7.5.22 and diff 8.0.4, plus 16 grammar and node type files from the versions in Cargo.lock. The script reserializes JSON without indentation. A registry with several versions may produce different totals.
 
 | Follow-up on a retained result | Complete 240-character windows | Output tokens |
 |---|---:|---:|
