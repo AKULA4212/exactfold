@@ -235,6 +235,14 @@ impl Store<'_> {
         Ok(items)
     }
 
+    /// A later write in this transaction may have evicted an earlier ID.
+    pub fn retained(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM cache WHERE ns=?1 AND id=?2")?
+            .exists(params![self.ns, id])?)
+    }
+
     pub fn tracked_id(&self, k: &str) -> Result<Option<String>> {
         Ok(self
             .db

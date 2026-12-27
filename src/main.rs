@@ -27,7 +27,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json] [--demo|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -37,7 +37,7 @@ struct Args {
     /// Literal match, case insensitive. Repeat for OR.
     #[arg(short = 'q', value_name = "TEXT", group = "mode")]
     query: Vec<String>,
-    /// Context lines for literal matches and previews.
+    /// Context lines for literal matches and previews. Maximum context for diffs.
     #[arg(short = 'C', default_value_t = 2, value_name = "N")]
     context: usize,
     /// Save a starting point and print only a receipt.
@@ -495,16 +495,16 @@ fn namespace(thread: &str) -> String {
     digest(if thread.is_empty() { "local" } else { thread })
 }
 
-fn with_store(f: impl FnOnce(&Store, &str) -> Result<String>) -> Result<String> {
+fn with_store<T>(f: impl FnOnce(&Store, &str) -> Result<T>) -> Result<T> {
     let (thread, _) = session()?;
     transaction(storage::open()?, &thread, f)
 }
 
-fn transaction(
+fn transaction<T>(
     mut conn: rusqlite::Connection,
     thread: &str,
-    f: impl FnOnce(&Store, &str) -> Result<String>,
-) -> Result<String> {
+    f: impl FnOnce(&Store, &str) -> Result<T>,
+) -> Result<T> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let db = Store {
         db: &tx,

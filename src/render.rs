@@ -33,6 +33,19 @@ impl<'a> View<'a> {
         }
     }
 
+    fn compare(&mut self, s: &str, id: &str, before: &str, old: &str, context: usize) {
+        if let Some(view) = diff::inline(before, s, old) {
+            self.consider(s, id, "inline diff", view);
+        }
+        if let Some(view) = crate::edits::sparse(before, s, old) {
+            self.consider(s, id, "inline edits", view);
+        }
+        if self.comparison() && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
+            return;
+        }
+        self.consider(s, id, "diff", diff::delta(before, s, old, context));
+    }
+
     fn comparison(&self) -> bool {
         matches!(self.mode, "diff" | "inline diff" | "inline edits")
     }
@@ -42,6 +55,47 @@ impl<'a> View<'a> {
         self.shown = count(&value);
         self.text = Cow::Owned(value);
     }
+}
+
+/// A changed pack item explicitly asks for a comparison, including for
+/// very short files. Try full changes first, then let the pack share space.
+pub fn full_comparison(
+    s: &str,
+    id: &str,
+    before: &str,
+    old: &str,
+    context: usize,
+    cap: usize,
+) -> Option<String> {
+    let mut best = View {
+        mode: "raw",
+        text: Cow::Borrowed(""),
+        source: 0,
+        ceiling: cap,
+        shown: usize::MAX,
+    };
+    best.compare(s, id, before, old, context);
+    best.comparison().then(|| best.text.into_owned())
+}
+
+/// Before dropping edits, try smaller unified-diff context windows.
+/// Keep every hunk and coordinate. This is only used under an explicit cap.
+pub fn tighter_diff(
+    s: &str,
+    id: &str,
+    before: &str,
+    old: &str,
+    context: usize,
+    cap: usize,
+) -> Option<String> {
+    for n in (0..context.min(2)).rev() {
+        let body = diff::delta(before, s, old, n);
+        let view = format!("[diff · exactfold get {id}]\n{body}");
+        if crate::tokens::within(&view, cap).is_some() {
+            return Some(view);
+        }
+    }
+    None
 }
 
 pub fn render<'a>(
@@ -67,16 +121,7 @@ pub fn render<'a>(
         return best;
     }
     if let Some((old, before)) = opts.old {
-        if let Some(view) = diff::inline(before, s, old) {
-            best.consider(s, id, "inline diff", view);
-        }
-        if let Some(view) = crate::edits::sparse(before, s, old) {
-            best.consider(s, id, "inline edits", view);
-        }
-        if best.comparison() && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
-            return best;
-        }
-        best.consider(s, id, "diff", diff::delta(before, s, old, 2));
+        best.compare(s, id, before, old, opts.context);
         if best.comparison() {
             return best;
         }
@@ -140,6 +185,14 @@ pub fn bounded<'a>(
     let mut view = render(s, id, past, salt, &opts);
     let old = opts.old;
     let watch = old.is_some() || opts.missing;
+    if !view.comparison()
+        && let Some((old_id, before)) = old
+        && let Some(cap) = opts.view_budget
+        && view.source > cap
+        && let Some(complete) = tighter_diff(s, id, before, old_id, opts.context, cap)
+    {
+        view.replace("diff", complete);
+    }
     if watch && !view.comparison() {
         let msg = if let Some((old_id, before)) = old {
             format!(

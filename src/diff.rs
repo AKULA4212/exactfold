@@ -209,7 +209,7 @@ pub fn delta(before: &str, after: &str, id: &str, context: usize) -> String {
     while pos < edits.len() {
         let start = pos;
         pos += 1;
-        while pos < edits.len() && edits[pos].x - edits[pos - 1].end <= 2 * context {
+        while pos < edits.len() && edits[pos].x - edits[pos - 1].end <= context.saturating_mul(2) {
             pos += 1;
         }
         let first = edits[start];
