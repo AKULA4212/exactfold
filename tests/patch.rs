@@ -254,3 +254,118 @@ fn patch_selectors_require_recognized_input_before_storing_anything() {
     dir.bad(&["--lang", "diff", "--outline"], b"not a Git patch\n");
     assert!(!dir.file().exists());
 }
+
+#[test]
+fn signed_blocks_keep_both_sides_coordinates_and_physical_lines() {
+    let dir = Sandbox::new();
+    let mut patch = start("путь с пробелами.rs");
+    patch.push_str(concat!(
+        "@@ -15,6 +15,7 @@ hidden function name\n",
+        " first unchanged\n",
+        "-red\r\n",
+        "-green\n",
+        "+new\r\n",
+        " unchanged again\n",
+        "+extra\n",
+        "+\n",
+        " context\n",
+        " end\n",
+        "@@ -40,1 +41,1 @@\n",
+        "-старый\n",
+        "\\ No newline at end of file\n",
+        "+новый\n",
+        "\\ No newline at end of file\n",
+    ));
+    let id = digest(&patch);
+    let view = dir.ok(&["--changes"], &patch);
+    assert_eq!(
+        view,
+        format!(
+            "[git changes · no context · exactfold get {id}]\nL1:19 \"путь с пробелами.rs\" -3 +4\n@@ -16 +16\n-red\r\n-green\n+new\r\n@@ +18\n+extra\n+\n@@ -40 +41\n-старый\n\\ No newline at end of file\n+новый\n\\ No newline at end of file\n"
+        )
+    );
+    assert_eq!(dir.ok(&["get", &id], ""), patch);
+    assert_eq!(dir.ok(&["get", &id, "--changes"], ""), view);
+    assert!(
+        dir.ok(&["get", &id, "-s", "путь с пробелами.rs"], "")
+            .ends_with(&patch)
+    );
+}
+
+#[test]
+fn change_selection_preserves_modes_coordinates_and_paths() {
+    let dir = Sandbox::new();
+    let mut patch =
+        String::from("diff --git a/launcher b/launcher\nold mode 100644\nnew mode 100755\n");
+    patch.push_str(
+        "diff --git a/past b/current\nsimilarity index 100%\nrename from past\nrename to current\n",
+    );
+    patch.push_str(&start("doc"));
+    patch.push_str(
+        "@@ -3,1 +2,0 @@\n-deleted\n@@ -8,0 +8,2 @@\n+added\n+diff --git a/example b/example\n",
+    );
+    let file = dir.0.join("sample.rs");
+    std::fs::write(&file, &patch).unwrap();
+    let view = dir.ok(&["--changes", "sample.rs"], "");
+    assert!(view.contains("L1:3 \"launcher\" -0 +0 · \"old mode 100644\" · \"new mode 100755\""));
+    assert!(view.contains("L4:7 \"a/past b/current\" -0 +0 · \"similarity index 100%\""));
+    assert!(view.contains("\"rename from past\" · \"rename to current\""));
+    assert!(view.contains("@@ -3\n-deleted\n@@ +8\n+added\n+diff --git a/example b/example\n"));
+    let outline = dir.ok(&["get", "last", "--outline"], "");
+    assert!(outline.contains("\"doc\" -1 +2"));
+    assert_eq!(
+        dir.ok(&["get", "last", "1:3"], ""),
+        patch.split("diff --git a/past").next().unwrap()
+    );
+}
+
+#[test]
+fn only_an_explicit_cap_can_omit_signed_lines() {
+    let dir = Sandbox::new();
+    let mut patch = start("src/main.rs");
+    patch.push_str("@@ -1 +1,280 @@\n-previous\n");
+    for i in 0..280 {
+        patch.push_str(&format!("+new version {i}\n"));
+    }
+    let id = digest(&patch);
+    let changes = dir.ok(&["--changes"], &patch);
+    assert_eq!(changes.lines().filter(|l| l.starts_with('+')).count(), 280);
+    let n = count(&changes);
+    for cap in [80, 160, n - 1, n, n + 1] {
+        let amount = cap.to_string();
+        let out = dir.ok(&["--changes", "-b", &amount], &patch);
+        assert!(count(&out) <= cap && out.contains(&id));
+        if cap < n {
+            assert!(out.starts_with("[preview "));
+        } else {
+            assert_eq!(out, changes);
+        }
+        assert_eq!(dir.ok(&["get", &id, "--changes", "-b", &amount], ""), out);
+        assert_eq!(dir.ok(&["get", &id], ""), patch);
+    }
+}
+
+#[test]
+fn changes_refuse_unrecognized_input_and_conflicting_selectors() {
+    let dir = Sandbox::new();
+    for body in [
+        "ordinary text\n",
+        "diff --git a/x b/x\nBinary files differ\n",
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n",
+    ] {
+        dir.bad(&["--changes"], body.as_bytes());
+        dir.bad(&["--changes", "-b", "120"], body.as_bytes());
+        dir.bad(&["cost", "--changes"], body.as_bytes());
+    }
+    for flags in [
+        &["--outline"][..],
+        &["--count"],
+        &["-q", "word"],
+        &["-s", "symbol"],
+        &["--pointer", "/x"],
+        &["stats"],
+    ] {
+        dir.bad(&[&["--changes"][..], flags].concat(), b"sample");
+    }
+    assert!(!dir.file().exists());
+}

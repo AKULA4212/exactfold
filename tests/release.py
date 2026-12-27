@@ -130,6 +130,11 @@ def exercise(work: Path, release: Path, version: str, previous: str):
     demo = subprocess.check_output([entry, "cost", "--demo", "--html"], env=env)
     assert demo.lower().startswith(b"<!doctype html>")
     assert bytes(home) not in demo and b"{{DATA}}" not in demo
+    batch = subprocess.check_output(
+        [entry, "cost", "--demo", "--sweep", "--html"], env=env
+    )
+    assert b'"sweep":[' in batch and b'"demo":true' in batch
+    assert bytes(home) not in batch and b"{{DATA}}" not in batch
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         invoke(roll, "--rollback", ok=False)

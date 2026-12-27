@@ -85,6 +85,8 @@ fn pipeline_and_readback_match_actual_views() {
         .collect::<String>();
     compare(&py, &["--outline"], 120);
     compare(&py, &["-s", "handle_12", "--related"], 150);
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -5 +5 @@\n-before\n+after\n";
+    compare(patch, &["--changes"], 120);
 }
 
 #[test]
@@ -255,6 +257,10 @@ fn offline_html_only_contains_the_same_aggregate_counters_as_json() {
     let escaped = serde_json::to_string(&input).unwrap();
     for (flags, raw) in [
         (vec!["--demo"], ""),
+        (vec!["--demo", "--sweep"], ""),
+        (vec!["--sweep", file], ""),
+        (vec!["--sweep", "--replay", "-"], escaped.as_str()),
+        (vec!["--sweep", "--replay", "-"], ""),
         (vec!["-q", unique, file], ""),
         (vec!["--replay", "-"], escaped.as_str()),
         (vec!["--replay", "-"], ""),
@@ -293,4 +299,95 @@ fn offline_html_only_contains_the_same_aggregate_counters_as_json() {
     }
     home.bad(&["cost", "--html", "--json", "--demo"], b"");
     assert!(!home.file().exists());
+}
+
+#[test]
+fn sweep_agrees_with_each_independent_cap_and_preserves_input_counts() {
+    let dir = Sandbox::new();
+    let long: String = (0..160)
+        .map(|i| {
+            format!(
+                "test {} case {i} took {}ms\n",
+                (b'A' + (i % 26) as u8) as char,
+                i * 19
+            )
+        })
+        .collect();
+    let short = "ok\n";
+    let rows = [short, &long, "  ", "password=private-fixture\n"]
+        .into_iter()
+        .map(|text| serde_json::to_string(text).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let report = ledger(&dir, &["--sweep", "--replay", "-", "-b", "517"], &rows);
+    assert_eq!(report["inputs"], 2);
+    assert_eq!(report["rows"], 4);
+    assert_eq!(report["skipped"]["rejected"], 1);
+    assert_eq!(report["skipped"]["empty"], 1);
+    let sweep = report["sweep"].as_array().unwrap();
+    let caps = [80, 120, 240, 400, 517, 800, 1600, 3200];
+    assert_eq!(sweep.len(), caps.len());
+    for (row, cap) in sweep.iter().zip(caps) {
+        let amount = cap.to_string();
+        let alone = ledger(&dir, &["--replay", "-", "-b", &amount], &rows);
+        assert_eq!(row["budget"], cap);
+        assert!(alone.get("sweep").is_none());
+        assert_eq!(row["views"], alone["views"]);
+        assert_eq!(report["skipped"], alone["skipped"]);
+        assert_eq!(report["source"], alone["source"]);
+        if cap == 517 {
+            assert_eq!(report["views"], alone["views"]);
+        }
+    }
+    assert!(!dir.file().exists());
+    for row in sweep {
+        let cap = row["budget"].as_u64().unwrap() as usize;
+        let output = dir.ok(&["--independent", "-b", &cap.to_string()], &long);
+        let capped = &row["views"][1];
+        assert_eq!(capped["shown"], count(&output) + count(short));
+        assert!(count(&output) <= cap);
+        assert_eq!(
+            capped["partial"],
+            usize::from(output.starts_with("[preview "))
+        );
+        assert_eq!(
+            capped["pipe_tokens"],
+            2 * count(&format!(" | exactfold -b {cap}"))
+        );
+        if output != long {
+            assert_eq!(dir.ok(&["get", &digest(&long)], ""), long);
+        }
+    }
+}
+
+#[test]
+fn sweep_defaults_are_unique_and_synthetic_results_are_labeled() {
+    let dir = Sandbox::new();
+    let demo = ledger(&dir, &["--sweep", "--demo"], "");
+    assert_eq!(demo["demo"], true);
+    assert_eq!(demo["inputs"], 11);
+    assert_eq!(demo["sweep"].as_array().unwrap().len(), 7);
+    assert_eq!(demo["views"], demo["sweep"][3]["views"]);
+    assert!(demo["sweep"][0]["views"][1]["partial"].as_u64().unwrap() > 0);
+    assert_eq!(demo["sweep"][6]["views"][1]["partial"], 0);
+    let single = ledger(&dir, &["--sweep", "-"], "one line\n");
+    assert_eq!(single["inputs"], 1);
+    assert_eq!(single["source"], count("one line\n"));
+    assert_eq!(single["sweep"][6]["views"][2]["calls"], 0);
+    assert!(single["views"][1]["net"].as_i64().unwrap() < 0);
+    let empty = dir.ok(&["cost", "--sweep", "--replay", "-"], "");
+    assert!(empty.contains("No supported text") && !empty.contains("NaN"));
+    for flags in [
+        &["--outline"][..],
+        &["--pointer", "/x"],
+        &["-q", "log"],
+        &["-C", "4"],
+        &["-b", "79"],
+    ] {
+        dir.bad(
+            &[&["cost", "--sweep"][..], flags].concat(),
+            b"private-fixture",
+        );
+    }
+    assert!(!dir.file().exists());
 }
