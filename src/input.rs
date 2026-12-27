@@ -254,6 +254,24 @@ pub fn validate(s: &str) -> Result<()> {
             "Pathological repeated characters. Narrow the source first."
         );
     }
+    match check_raw_and_escapes(s) {
+        // A compact JSON URL and @ in a *different field* can look
+        // like one authority to the plain-text regex. Recheck all rules
+        // after inserting spaces at verified structural separators. Do
+        // this before unescaping: a quote inside a string must never be
+        // mistaken for a field boundary. Ambiguous JSON stays rejected.
+        Err(err) if s.contains("://") && s.contains('@') => {
+            if let Some(spaced) = crate::json::spaced_for_checks(s) {
+                check_raw_and_escapes(&spaced)
+            } else {
+                Err(err)
+            }
+        }
+        result => result,
+    }
+}
+
+fn check_raw_and_escapes(s: &str) -> Result<()> {
     check_spelling(s, true)?;
     if s.as_bytes().contains(&b'\\') {
         let decoded = escaped(s);

@@ -33,6 +33,10 @@ impl<'a> View<'a> {
         }
     }
 
+    fn comparison(&self) -> bool {
+        matches!(self.mode, "diff" | "inline diff" | "inline edits")
+    }
+
     pub fn replace(&mut self, mode: &'static str, value: String) {
         self.mode = mode;
         self.shown = count(&value);
@@ -66,11 +70,14 @@ pub fn render<'a>(
         if let Some(view) = diff::inline(before, s, old) {
             best.consider(s, id, "inline diff", view);
         }
-        if best.mode == "inline diff" && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
+        if let Some(view) = crate::edits::sparse(before, s, old) {
+            best.consider(s, id, "inline edits", view);
+        }
+        if best.comparison() && !s.strip_suffix('\n').unwrap_or(s).contains('\n') {
             return best;
         }
         best.consider(s, id, "diff", diff::delta(before, s, old, 2));
-        if matches!(best.mode, "diff" | "inline diff") {
+        if best.comparison() {
             return best;
         }
     } else if a < 100 {
@@ -133,7 +140,7 @@ pub fn bounded<'a>(
     let mut view = render(s, id, past, salt, &opts);
     let old = opts.old;
     let watch = old.is_some() || opts.missing;
-    if watch && !matches!(view.mode, "diff" | "inline diff") {
+    if watch && !view.comparison() {
         let msg = if let Some((old_id, before)) = old {
             format!(
                 "[changed vs {old_id}, {} → {} lines; current view, no diff · exactfold get {id}]\n",
@@ -148,8 +155,7 @@ pub fn bounded<'a>(
     // A short template for the new version is still not a comparison.
     // Within a budget, keep old/new evidence when the full diff did not fit.
     if let Some(limit) = opts.view_budget
-        && (view.shown > limit
-            || old.is_some() && view.source > limit && !matches!(view.mode, "diff" | "inline diff"))
+        && (view.shown > limit || old.is_some() && view.source > limit && !view.comparison())
     {
         view.replace("preview", budget::preview(s, id, limit, opts)?);
     }

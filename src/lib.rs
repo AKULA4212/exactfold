@@ -5,6 +5,7 @@ mod index;
 pub mod tokens;
 pub use tokens::count;
 pub mod diff;
+mod edits;
 pub mod input;
 pub mod json;
 pub mod storage;
