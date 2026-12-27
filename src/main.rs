@@ -29,7 +29,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--json|--html] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--sweep] [--json|--html] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -57,6 +57,9 @@ struct Args {
     /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
     #[arg(long, group = "mode", value_name = "PATH")]
     pointer: Option<String>,
+    /// Show the signed edits and file metadata in a Git patch, without unchanged lines.
+    #[arg(long, group = "mode")]
+    changes: bool,
     /// Override filename or saved language for --outline or -s. Stdin detects Git patches, otherwise Python.
     #[arg(long, value_enum)]
     lang: Option<Language>,
@@ -191,7 +194,8 @@ impl Args {
             cmd == "stats" || !self.all && !self.json,
             "--all and --json require stats"
         );
-        let view_mode = self.pointer.is_some()
+        let view_mode = self.changes
+            || self.pointer.is_some()
             || self.against.is_some()
             || !self.query.is_empty()
             || self.outline
@@ -220,6 +224,9 @@ impl Args {
         id: &str,
         header: bool,
     ) -> Result<Option<(&'static str, String)>> {
+        if self.changes {
+            return render::git_changes(s, id, self.budget).map(Some);
+        }
         if let Some(path) = &self.pointer {
             return render::json_selection(s, id, path, self.budget, header).map(Some);
         }
@@ -338,8 +345,12 @@ impl Args {
     fn view(&self, s: String) -> Result<String> {
         // The text can disambiguate stdin (a Git patch or a Python module).
         // Validate and render explicit selectors before opening the store.
-        if self.outline || !self.symbol.is_empty() || self.pointer.is_some() {
-            let lang = self.lang.or_else(|| Language::from_path(&self.file));
+        if self.changes || self.outline || !self.symbol.is_empty() || self.pointer.is_some() {
+            let lang = if self.changes {
+                Some(Language::Diff)
+            } else {
+                self.lang.or_else(|| Language::from_path(&self.file))
+            };
             let id = digest(&s);
             let (mode, out) = self
                 .targeted(lang, &s, &id, true)?

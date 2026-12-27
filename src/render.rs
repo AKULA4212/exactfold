@@ -8,7 +8,7 @@ use crate::{
     storage::Fingerprint,
     text,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::borrow::Cow;
 
 pub struct View<'a> {
@@ -253,6 +253,20 @@ pub fn bounded<'a>(
 /// section boundary in a fully recognized patch.
 pub fn patch_section(s: &str, id: &str, limit: usize, first: usize, last: usize) -> Option<String> {
     crate::patch::selected(s, id, limit, &[(first, last)])
+}
+
+/// Explicit Git change selection. Never silently reinterpret arbitrary text
+/// as a patch. Only an explicit cap may turn it into a partial preview.
+pub fn git_changes(s: &str, id: &str, limit: Option<usize>) -> Result<(&'static str, String)> {
+    let changes = crate::patch::changes(s, id)
+        .context("Expected a complete uncolored Git patch. Try --no-color or a line range.")?;
+    if let Some(cap) = limit
+        && crate::tokens::exceeds(&changes, cap)
+    {
+        let view = budget::preview(s, id, cap, Options::default())?;
+        return Ok(("preview", view));
+    }
+    Ok(("git changes", changes))
 }
 
 pub fn json_selection(

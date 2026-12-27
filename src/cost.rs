@@ -21,7 +21,7 @@ pub(super) const PIPE: &str = " | exactfold";
     name = "exactfold cost",
     bin_name = "exactfold cost",
     about = "Compare actual view sizes and modeled readback cost without saving the input.",
-    after_help = "The full and capped views are always measured independently of past calls. Add -q, -s, --pointer or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
+    after_help = "The full and capped views are always measured independently of past calls. Add -q, -s, --pointer, --changes or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
 )]
 struct Cost {
     /// Compare these views at this token ceiling, including any retrieval header.
@@ -54,12 +54,18 @@ struct Cost {
     /// Compare a JSON Pointer selection.
     #[arg(long, group = "focus", value_name = "PATH", conflicts_with = "demo")]
     pointer: Option<String>,
+    /// Compare all signed Git edits, subject to the selected cap.
+    #[arg(long, group = "focus", conflicts_with = "demo")]
+    changes: bool,
     /// Generate a local example with one failed worker. Defaults to a search for FATAL.
     #[arg(long, conflicts_with = "file")]
     demo: bool,
     /// Measure JSONL tool outputs independently. Name a file or '-' explicitly.
     #[arg(long, requires="file", conflicts_with_all=["demo","focus","context","lang"])]
     replay: bool,
+    /// Compare seven caps plus -b in one pass. With --demo, use 11 generated log lengths. Omit selectors and -C.
+    #[arg(long, conflicts_with_all=["focus","context","lang"])]
+    sweep: bool,
     /// Return counts and assumptions as JSON.
     #[arg(long)]
     json: bool,
@@ -151,6 +157,8 @@ impl Cost {
             if self.related {
                 flags.push_str(" --related");
             }
+        } else if self.changes {
+            flags.push_str(" --changes");
         } else if let Some(pointer) = &self.pointer {
             write!(flags, " --pointer {}", quoted(pointer)).unwrap();
         } else {
@@ -173,14 +181,22 @@ impl Cost {
         );
         if self.replay {
             let path = self.file.as_deref().expect("required for --replay");
-            return super::replay::report(path, self.budget, self.json);
+            return super::replay::report(path, self.budget, self.json, self.sweep);
+        }
+        if self.sweep {
+            if self.demo {
+                return super::replay::demo(&demo(), self.budget, self.json);
+            }
+            let source = input::read(self.file.as_deref().unwrap_or("-"))?;
+            return super::replay::single(&source, self.budget, self.json);
         }
         if self.demo && self.query.is_empty() {
             self.query.push("FATAL".into());
         }
         let filename = self.file.as_deref().unwrap_or("-");
         let lang = self.lang.or_else(|| Language::from_path(filename));
-        let focused = self.outline
+        let focused = self.changes
+            || self.outline
             || !self.symbol.is_empty()
             || !self.query.is_empty()
             || self.pointer.is_some();
@@ -197,6 +213,7 @@ impl Cost {
             symbol: self.symbol.clone(),
             related: self.related,
             pointer: self.pointer.clone(),
+            changes: self.changes,
             budget: Some(self.budget),
             ..Default::default()
         };
