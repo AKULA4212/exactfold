@@ -66,3 +66,30 @@ A target is a **file in a patch** with a name the script can parse and a changed
 The historical sample helped tune the preview. The separate generated set has 12 patches with 80 known changes. There a hit needs the filename and **both** target strings, even for long lines and mechanical renames. At 400 tokens results were 4/80 and 63/80 respectively. The two definitions of a hit are different.
 
 All counts are `o200k_base` text estimates. Real sessions can include commands, additional reads, tool framing, cached input and replies. These measurements do not predict a bill, a subscription limit or whether an agent solves the task.
+
+## Count the same text independently
+
+```sh
+cargo build --release --locked --example parity
+.venv/bin/python benchmarks/tokens.py target/release/examples/parity --sweep --cases 40000
+```
+
+This compares ordinary text token counts with Python `tiktoken`. The generated inputs include all 1,110 one- to three-digit strings, mixed scripts, punctuation, special token spellings as ordinary text and runs near the short-piece threshold. `--sweep` adds batches covering every Unicode scalar in four contexts. There were zero mismatches across 49,942 checks. A batch checks the total for that sequence. It cannot prove the result for every possible string. The probe bypasses the CLI's input guards and is only for local tests on disposable data.
+
+## Concurrent writers
+
+```sh
+.venv/bin/python benchmarks/concurrency.py "$old" "$new" --jobs 16
+.venv/bin/python benchmarks/concurrency.py "$old" "$new" --jobs 32 --large
+```
+
+Every worker starts a separate process, sends a distinct log to `--independent -b 400`, and verifies the returned ID and token ceiling. The timer covers the whole group through view validation. Afterwards, a separate read checks the original bytes and another checks that an unrelated session cannot read them. The script also checks SQLite integrity, receipt counts and retained entry counts.
+
+| Writers | Bytes before worker header | 0.3.0 group time | 0.4.0 group time |
+|---:|---:|---:|---:|
+| 16 | 120,188 | 0.866 s | 0.042 s |
+| 32 | 120,188 | 2.476 s | 0.090 s |
+| 32 | 1,553,502 | 3.240 s | 0.443 s |
+| 64 | 120,188 | 5.594 s | 0.215 s |
+
+One run on Linux x86-64 with 12 logical CPUs. These are simultaneous bursts using a fresh temporary store, not a typical single command. Wait times depend on scheduling, filesystem and CPU. Repeated checks of a shared `-k` label still serialize so the next process uses the committed predecessor. The separate `tests/parallel.rs` suite verifies that chain and rollback under a failed ledger write.
