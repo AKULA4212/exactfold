@@ -130,3 +130,62 @@ fn concurrent_plain_previews_commit_only_their_own_bytes() {
         assert_eq!(home.ok(&["get", &digest(&text)], ""), text);
     }
 }
+
+#[test]
+fn competing_pack_updates_advance_both_files_once() {
+    const N: usize = 12;
+    let home = Sandbox::new();
+    let x = report(1);
+    let y = report(2);
+    let put = |a: &str, b: &str| {
+        std::fs::write(home.0.join("a"), a).unwrap();
+        std::fs::write(home.0.join("b"), b).unwrap();
+    };
+    put(&report(10), &report(11));
+    let first = home.ok(&["pack", "--delta", "a", "b"], "");
+    assert_eq!(first.matches("no baseline").count(), 2);
+    put(&x, &y);
+    let start = Barrier::new(N);
+    std::thread::scope(|scope| {
+        let handles = (0..N)
+            .map(|i| {
+                let (home, start) = (&home, &start);
+                scope.spawn(move || {
+                    let (u, v) = if i % 2 == 0 { ("a", "b") } else { ("b", "a") };
+                    start.wait();
+                    home.ok(&["pack", "--delta", "-b", "400", u, v], "")
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut transitions = 0;
+        for (i, h) in handles.into_iter().enumerate() {
+            let out = h.join().unwrap();
+            assert!(exactfold::count(&out) <= 400);
+            if out.starts_with("[2 unchanged") {
+                let mut ids = [digest(&x), digest(&y)];
+                if i % 2 == 1 {
+                    ids.reverse();
+                }
+                assert_eq!(out.lines().skip(1).collect::<Vec<_>>(), ids);
+            } else {
+                transitions += 1;
+                assert_eq!(out.matches("[diff ·").count(), 2);
+                for n in [10, 11] {
+                    assert!(out.contains(&format!("-current worker {n}\n")));
+                }
+                for n in [1, 2] {
+                    assert!(out.contains(&format!("+current worker {n}\n")));
+                }
+            }
+        }
+        assert_eq!(transitions, 1);
+    });
+    let total = &home.ledger()["totals"];
+    assert_eq!(total["calls"], N + 1);
+    assert_eq!(
+        total["source"],
+        exactfold::count(&report(10))
+            + exactfold::count(&report(11))
+            + N * (exactfold::count(&x) + exactfold::count(&y))
+    );
+}

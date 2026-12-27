@@ -202,3 +202,136 @@ fn partial_code_pack_stays_inside_declarations_and_rolls_back() {
         assert_eq!(dir.ok(&["get", &digest(body)], ""), body);
     }
 }
+
+#[test]
+fn pack_delta_uses_paths_across_reordering_and_sessions() {
+    let dir = Sandbox::new();
+    let a = "timeout = 3\n";
+    let b = "status OK\r\n".repeat(220);
+    fs::write(dir.0.join("client.py"), a).unwrap();
+    fs::write(dir.0.join("doc file.md"), &b).unwrap();
+    let args = ["pack", "--delta", "-b", "320", "client.py", "doc file.md"];
+    let first = dir.ok(&args, "");
+    assert_eq!(first.matches("no baseline").count(), 2);
+    assert!(count(&first) <= 320);
+    let same = dir.ok(&args, "");
+    assert!(same.starts_with("[2 unchanged · input order · exactfold get ID]"));
+    assert_eq!(
+        same.lines().skip(1).collect::<Vec<_>>(),
+        [digest(a), digest(&b)]
+    );
+    let latest = "timeout = 15\n";
+    fs::write(dir.0.join("client.py"), latest).unwrap();
+    let output = dir.ok(
+        &["pack", "--delta", "-b", "180", "doc file.md", "client.py"],
+        "",
+    );
+    assert!(count(&output) <= 180);
+    assert!(output.contains("[1 \"doc file.md\" · unchanged"));
+    assert!(output.contains("-timeout = 3\n+timeout = 15\n"));
+    for s in [&b[..], a, latest] {
+        assert!(output.contains(&digest(s)));
+        assert_eq!(dir.ok(&["get", &digest(s)], ""), s);
+    }
+    let fresh = dir.call("other", &args, b"");
+    assert!(fresh.status.success());
+    assert_eq!(
+        String::from_utf8(fresh.stdout)
+            .unwrap()
+            .matches("no baseline")
+            .count(),
+        2
+    );
+    assert!(dir.ledger()["modes"].get("pack/delta").is_some());
+    let keys = dir
+        .sql()
+        .query_row("SELECT group_concat(k) FROM track", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap();
+    assert!(!keys.contains("client") && !keys.contains("doc"));
+    dir.bad(&["pack", "--delta", "client.py", "client.py"], b"");
+    dir.bad(&["pack", "--delta", "-"], b"");
+    dir.bad(&["pack", "--delta", "--outline", "client.py"], b"");
+    dir.bad(&["pack", "--delta", "-q", "15", "client.py"], b"");
+}
+
+#[test]
+fn pack_delta_rolls_back_the_whole_set_on_failure() {
+    let dir = Sandbox::new();
+    let cmd = ["pack", "--delta", "-b", "320", "a", "b"];
+    let write = |which: &str, text: &str| fs::write(dir.0.join(which), text).unwrap();
+    let base = ("old A\n".repeat(300), "old B\n".repeat(300));
+    write("a", &base.0);
+    write("b", &base.1);
+    dir.ok(&cmd, "");
+    let prior = dir.ledger();
+    let later = ("new A\n".repeat(300), "new B\n".repeat(300));
+    write("a", &later.0);
+    write("b", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz");
+    dir.bad(&cmd, b"");
+    write("b", &later.1);
+    dir.bad(&["pack", "--delta", "-b", "80", "a", "b"], b"");
+    assert_eq!(dir.ledger(), prior);
+    for s in [&later.0, &later.1] {
+        dir.bad(&["get", &digest(s)], b"");
+    }
+    let sql = dir.sql();
+    sql.execute_batch("CREATE TRIGGER fail_metrics BEFORE INSERT ON metrics BEGIN SELECT RAISE(ABORT,'rollback'); END;").unwrap();
+    dir.bad(&cmd, b"");
+    sql.execute_batch("DROP TRIGGER fail_metrics").unwrap();
+    assert_eq!(dir.ledger(), prior);
+    let result = dir.ok(&cmd, "");
+    assert!(count(&result) <= 320);
+    assert_eq!(result.matches("changes -").count(), 2);
+    for prior_source in [&base.0, &base.1] {
+        assert!(result.contains(&digest(prior_source)));
+    }
+    for s in [&later.0, &later.1] {
+        assert_eq!(dir.ok(&["get", &digest(s)], ""), *s);
+    }
+    assert!(dir.ok(&cmd, "").starts_with("[2 unchanged"));
+}
+
+#[test]
+fn pack_does_not_advertise_evicted_prior_or_current_ids() {
+    let dir = Sandbox::new();
+    let path = dir.0.join("settings");
+    let args = ["pack", "--delta", "settings"];
+    fs::write(&path, "first").unwrap();
+    dir.ok(&args, "");
+    let sql = dir.sql();
+    sql.execute_batch(&format!("CREATE TRIGGER test_evict AFTER INSERT ON cache BEGIN DELETE FROM cache WHERE id='{}'; END;",digest("first"))).unwrap();
+    fs::write(&path, "second").unwrap();
+    let fresh = dir.ok(&args, "");
+    assert!(fresh.contains("no baseline") && !fresh.contains(&digest("first")));
+    assert_eq!(dir.ok(&["get", &digest("second")], ""), "second");
+    sql.execute_batch("DROP TRIGGER test_evict; CREATE TRIGGER evict_current AFTER INSERT ON cache BEGIN DELETE FROM cache WHERE id=NEW.id; END;").unwrap();
+    fs::write(&path, "third").unwrap();
+    dir.bad(&args, b"");
+    dir.bad(&["pack", "settings"], b"");
+    sql.execute_batch("DROP TRIGGER evict_current").unwrap();
+    let changed = dir.ok(&args, "");
+    assert!(changed.contains(&digest("second")) && changed.contains(&digest("third")));
+}
+
+#[test]
+fn keep_every_edit_before_spending_the_cap_on_context() {
+    let dir = Sandbox::new();
+    let row = "context ".repeat(110);
+    let before = format!("{row}\n{row}\nprev\n{row}\n{row}\n");
+    let after = before.replace("prev\n", "current\n");
+    let path = dir.0.join("config");
+    fs::write(&path, &before).unwrap();
+    let cmd = ["pack", "--delta", "-b", "140", "config"];
+    dir.ok(&cmd, "");
+    fs::write(&path, &after).unwrap();
+    let pack = dir.ok(&cmd, "");
+    dir.ok(&["--baseline", "compare"], &before);
+    let single = dir.ok(&["-b", "140", "-k", "compare"], &after);
+    for v in [pack, single] {
+        assert!(v.contains("[diff ·") && !v.contains("preview"), "{v}");
+        assert!(v.contains("@@ -3 +3 @@\n-prev\n+current\n"));
+        assert!(count(&v) <= 140);
+    }
+}
