@@ -107,12 +107,12 @@ For each script the Python AST supplies an independent list of named functions a
 
 | Workflow for 21 verified definitions | Text tokens |
 |---|---:|
-| `cat FILE` plus full source | 46,314 |
-| `exactfold_read` with a known symbol, schema charged once | 5,370 |
-| Same calls with the schema charged on every call | 10,070 |
-| `sed -n 'A,Bp' FILE` with exact lines known in advance | 4,331 |
+| `cat FILE` plus full source | 46,371 |
+| `exactfold_read` with a known symbol, schema charged once | 5,392 |
+| Same calls with the schema charged on every call | 10,132 |
+| `sed -n 'A,Bp' FILE` with exact lines known in advance | 4,349 |
 
-The tool description and schema cost 235 tokens in a compact JSON serialization of the SDK tool object. Each MCP read includes the compact name and arguments object and complete text returned. Shell baselines include command text. This comparison excludes transport envelopes, SDK initialization, failed or skipped cases, token caching and model reasoning. There is no charge here for discovering a symbol or line number. For known lines, direct range reads were cheaper. No estimate here measures an account limit.
+The tool description and schema cost 237 tokens in a compact JSON serialization of the SDK tool object. Each MCP read includes the compact name and arguments object and complete text returned. Shell baselines include command text. This comparison excludes transport envelopes, SDK initialization, failed or skipped cases, token caching and model reasoning. There is no charge here for discovering a symbol or line number. For known lines, direct range reads were cheaper. No estimate here measures an account limit.
 
 ## Multiple changes in one line
 
@@ -216,3 +216,49 @@ This uses the same target definition and the intersection of accepted inputs. Of
 Ordinary filtering barely helps with full diffs. Git -U0 keeps all the changed lines for less text when surrounding lines are unnecessary. With a fixed ceiling, the 106 patches initially above 400 tokens account for the difference between 144 and 236 of 275 targets in the two ExactFold -U3 runs. A cap can still hide an entire file.
 
 As an extra check on a fourth history, Axios v1.7.9 had 68 comparable patches with 108 targets. With -U3, exactfold -b 400 changed from 74/108 and 20,298 tokens to 102/108 and 19,269 tokens. RTK kept 107/108 in 45,051 tokens without a reader cap. The Axios manifest had previously been used in a separate JSON experiment.
+
+## Return to a section after the checkout changes
+
+```sh
+# Use the four tagged clones in the preceding examples.
+.venv/bin/python benchmarks/sections.py "$new" requests ripgrep express axios
+```
+
+The same history filter gave 400 pairs. The script skipped 16 binary or large patches, 30 without targets and 34 rejected by the input guard. It checked the remaining 320 patches and **all 686 sections**. Both `get ID A:B` and the body of `get ID -s PATH` matched the input sections byte for byte. Of those sections, 373 needed a partial preview at 180 tokens. The script validated 2,374 displayed edits against the old and new coordinates, keeping the patch's original line ranges.
+
+For the 136 multi-file patches, choose the middle file in patch order using zero-based index `len // 2`. How much text does it take to see the list and the entire selected section?
+
+| Workflow | Modeled tokens |
+|---|---:|
+| Read the whole patch | 140,409 |
+| `--outline` then `get ID -s PATH` | 50,740 |
+| `--outline` then `get ID A:B` | 47,858 |
+| `git diff --numstat` then `git diff HEAD^ HEAD -- PATH` | 41,078 |
+
+The totals include output, any extra suffix on the initial command and the follow-up command, using short revision names. They exclude the common initial Git command. Both Git calls can be cheaper if the same two revisions are still accessible. The stored section also works for a captured working-tree diff after further edits. IDs are local to the same retained session. In 4 of the 136 cases the named ExactFold workflow cost more than simply reading everything.
+
+## Find a pytest failure before asking for the full log
+
+```sh
+.venv/bin/python -m pip install pytest==9.2.0
+.venv/bin/python benchmarks/pytest_logs.py "$old" "$new"
+.venv/bin/python exactfold.py init
+.venv/bin/python benchmarks/regressions.py "$old" "$new"
+.venv/bin/python benchmarks/pytest_logs.py --stdlib "$old" "$new"
+```
+
+In one run on Python 3.11.16 and pytest 9.2.0, the numbers below count visible, predeclared facts across each group. Each pair is **0.3.0 → 0.4.0**. The cap applies separately to every report. A lookup or a fact outside the cap gets no credit.
+
+| Tokens | Eight output modes (63) | Four regressions (28) | Twelve stdlib cases (72) |
+|---:|---:|---:|---:|
+| 80 | 20 → 40 | 12 → 17 | 29 → 37 |
+| 120 | 36 → 54 | 16 → 23 | 39 → 53 |
+| 160 | 43 → 63 | 18 → 24 | 41 → 57 |
+| 240 | 56 → 63 | 20 → 26 | 51 → 63 |
+| 400 | 59 → 63 | 24 → 28 | 63 → 70 |
+
+- `pytest_logs.py` runs the real test runner with constructed failures, including captured output, early stopping, a fixture error and disabled summary sections. Only facts present in the original report count.
+- `regressions.py` copies eight files of the Python reference implementation to an isolated directory and requires its selected tests to pass first. It introduces two off-by-one errors and a changed newline diagnostic, individually and together. The 28 facts cover test names, source locations, expected and actual strings and the number of failures. The command above initializes the Python tokenizer first.
+- Both groups informed the ranking. The separate `--stdlib` group was evaluated afterwards. It exercises JSON, CSV, dates, file opening and byte conversion with short and long tracebacks, singly and together. Two details still went missing with five simultaneous failures, even at 400 tokens. Inspect the snapshot before making a fix.
+
+These are deliberately induced faults. Versions and console width can change the formatting. All three commands check the requested budgets and byte recovery using `failures.py` and print JSON Lines with any missed fact names.
