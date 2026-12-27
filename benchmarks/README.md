@@ -297,3 +297,25 @@ Supply **one JSON string per line**, with any line endings inside the text escap
 - Each result starts with no recent history. No stored command is run, no snapshot or ledger is written, and the report contains only counters and assumptions. The comparison uses the same renderer as the CLI.
 - `ordinary` and `capped` charge ` | exactfold` or ` | exactfold -b N` on every measured result. `large only` charges the second suffix only for results larger than N tokens. It counts every smaller result in full and assumes a caller already knows the size.
 - `net` subtracts emitted text and the modeled suffixes. The last column also charges a full retrieval plus `exactfold get ID` on 10% of changed views in expectation. `partial` counts actual previews. A lower token count alone cannot show whether a task succeeded.
+
+### See the cost of a full read
+
+```sh
+"$new" cost --demo --html > example.html
+"$new" cost --replay --html approved-results.jsonl > results.html
+```
+
+Open the generated file locally. Choose English or Russian and move the readback slider from 0% to 100%. The bars include modeled command costs and full readback. The break-even rate assumes the same chance of a full read for every changed view. The report embeds the same aggregate data as `--json`. It includes no links to the source file, no remote scripts, and no line contents. Treat counts as private if they describe sensitive work. Redirect HTML to a file to keep it out of an agent transcript.
+
+## Process timings and architecture checks
+
+On a Linux x86-64 machine with both static packages extracted, replace the binary paths in the examples with the appropriate trusted executables. These two scripts use the Python standard library. The second requires a working `qemu-aarch64-static`. Supply a full path with `--qemu` if needed.
+
+```sh
+python3 benchmarks/timing.py "$old" "$new" --repeats 100
+python3 benchmarks/architectures.py "$new" /path/to/arm64/exactfold
+```
+
+`timing.py` launches a new process for each trial, redirects its standard streams to `/dev/null`, checks the exit code and reports elapsed time and CPU use. It randomizes order within a pair and omits the first five calls for each case. The filesystem cache may be warm. The `unchanged` case uses an existing label and `full_get` reads that same generated log. Each binary has a private runtime directory. The measurements exclude the cost of running an LLM.
+
+`architectures.py` checks stdout, stderr and exit status, including multibyte counts, selections, rejected inputs, an offline report and repeated commands. The wrapper runs under emulation on ARM64. The host supplies the child commands. Hardware performance needs a native machine.
