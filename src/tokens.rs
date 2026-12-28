@@ -161,20 +161,26 @@ fn piece_len(s: &str) -> usize {
     }
 }
 
-/// Fast path for entirely ASCII inputs. The Unicode path above is the
-/// reference for all boundary cases, including vertical tabs and CRLF.
+/// Scan ASCII spans directly, also in mixed text. At an undecided
+/// boundary involving a non-ASCII byte, restart the same piece using
+/// Unicode categories. Never cut the string at a guessed byte offset.
 #[inline]
-fn ascii_piece(s: &str) -> usize {
+fn next_piece<const ASCII: bool>(s: &str) -> usize {
     let b = s.as_bytes();
     let first = b[0];
+    let unicode = |i| !ASCII && b.get(i).is_some_and(|v: &u8| !v.is_ascii());
+    if !ASCII && !first.is_ascii() {
+        return piece_len(s);
+    }
     if first.is_ascii_digit() {
-        return if !b.get(1).is_some_and(u8::is_ascii_digit) {
+        let n = if !b.get(1).is_some_and(u8::is_ascii_digit) {
             1
         } else if b.get(2).is_some_and(u8::is_ascii_digit) {
             3
         } else {
             2
         };
+        return if n < 3 && unicode(n) { piece_len(s) } else { n };
     }
     let word = if first.is_ascii_alphabetic() {
         0
@@ -191,6 +197,9 @@ fn ascii_piece(s: &str) -> usize {
         while b.get(i).is_some_and(u8::is_ascii_lowercase) {
             i += 1;
         }
+        if unicode(i) {
+            return piece_len(s);
+        }
         return i + contraction(&s[i..]);
     }
     let space = |v: &u8| matches!(v, b' ' | b'\t'..=b'\r');
@@ -198,9 +207,12 @@ fn ascii_piece(s: &str) -> usize {
     let mut i = start;
     while b
         .get(i)
-        .is_some_and(|v| !space(v) && !v.is_ascii_alphanumeric())
+        .is_some_and(|v| (ASCII || v.is_ascii()) && !space(v) && !v.is_ascii_alphanumeric())
     {
         i += 1;
+    }
+    if unicode(i) {
+        return piece_len(s);
     }
     if i > start {
         while matches!(b.get(i), Some(b'\r' | b'\n' | b'/')) {
@@ -215,6 +227,9 @@ fn ascii_piece(s: &str) -> usize {
         if matches!(b[end - 1], b'\r' | b'\n') {
             nl = end;
         }
+    }
+    if unicode(end) {
+        return piece_len(s);
     }
     if nl > 0 {
         nl
@@ -334,11 +349,7 @@ fn pieces<const LIMITED: bool, const ASCII: bool>(mut text: &str, limit: usize) 
     let mut result = 0;
     let mut cache = (text.len() >= 1024).then(|| vec![(&[][..], 0); 2048]);
     while !text.is_empty() {
-        let len = if ASCII {
-            ascii_piece(text)
-        } else {
-            piece_len(text)
-        };
+        let len = next_piece::<ASCII>(text);
         debug_assert_ne!(len, 0);
         let p = &text.as_bytes()[..len];
         result += if len <= 1 || (len <= 3 && p.iter().all(u8::is_ascii_digit)) {
@@ -371,7 +382,7 @@ mod tests {
             while !rest.is_empty() {
                 let n = piece_len(rest);
                 assert!(n > 0);
-                assert_eq!(ascii_piece(rest), n, "{:?}", rest.as_bytes());
+                assert_eq!(next_piece::<true>(rest), n, "{:?}", rest.as_bytes());
                 rest = &rest[n..];
             }
         }
@@ -392,6 +403,57 @@ mod tests {
             compare(&s);
         }
     }
+    #[test]
+    fn mixed_ascii_shortcuts_match_unicode_piece_by_piece() {
+        fn compare(mut s: &str) {
+            while !s.is_empty() {
+                let n = piece_len(s);
+                assert!(n > 0);
+                assert_eq!(next_piece::<false>(s), n, "{s:?}");
+                s = &s[n..];
+            }
+        }
+        let symbols = [
+            'Я',
+            'ё',
+            '²',
+            '٢',
+            'Ⅶ',
+            'ſ',
+            '中',
+            '\u{301}',
+            '\u{903}',
+            '\u{20dd}',
+            '🧑',
+            '\u{200d}',
+            '—',
+            '¡',
+            '\u{a0}',
+            '\u{2028}',
+            '\u{3000}',
+            '\u{10ffff}',
+        ];
+        for b in 0u8..=127 {
+            for c in symbols {
+                for prefix in ["", "AA", "ab", "12", " ", ";\n", "\t", "Hey'"] {
+                    compare(&format!(
+                        "{prefix}{}{c}Ab's\n/ \r\nПривет٢{c}",
+                        char::from(b)
+                    ));
+                }
+            }
+        }
+        for left in [
+            "a", "AAA", "123", "12", "'s", ". ", " !", "  ", "\t", "\r\n/",
+        ] {
+            for middle in symbols {
+                for right in symbols {
+                    compare(&format!("{left}{middle}{right}ASCIImixed'ſ"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn early_rejection_has_exact_boundaries() {
         for s in [

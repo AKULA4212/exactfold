@@ -52,11 +52,33 @@ def check(old: Path, release: Path, home: Path, thread: bool):
     assert previous != version
     assert first.encode() in run(link, "--baseline", "sample", raw=before)
     assert run(link, "get", first) == before
+    follow = b"--after-preview" in run(release / "exactfold", "--help")
+    if (
+        follow
+        and b"--after-preview" not in run(link, "--help")
+        and previous.startswith("0.5.")
+    ):
+        old_view = run(link, "get", first, "-b", "240")
+        assert old_view.startswith(b"[preview ")
 
     run("bash", installer)
     installed = home / ".local/share/exactfold/releases" / version
     assert link.readlink() == installed / "exactfold"
     assert (installed / ".previous").readlink() == old
+    if follow:
+        args = ["get", first, "--after-preview", "240"]
+        # Earlier versions did not confirm delivery. Installing a new
+        # binary cannot retroactively mark material as read.
+        if previous.startswith("0.5."):
+            try:
+                run(link, *args)
+            except subprocess.CalledProcessError as e:
+                assert e.returncode == 2 and not e.stdout
+            else:
+                raise AssertionError("Unexpected receipt from an older version")
+        assert run(link, "get", first, "-b", "240").startswith(b"[preview ")
+        rest = run(link, *args)
+        assert rest.startswith((b"[rest ", b"[full]"))
     assert run(link, "get", "@sample") == before
     assert second.encode() in run(link, "-k", "sample", raw=after)
     assert run(link, "get", "@sample") == after
@@ -73,6 +95,8 @@ def check(old: Path, release: Path, home: Path, thread: bool):
 
     run("bash", installer)
     assert run(link, "get", "@sample") == after
+    if follow:
+        assert run(link, *args) == rest
     databases = list(home.rglob("views.sqlite"))
     assert len(databases) == 1 and databases[0].stat().st_mode & 0o077 == 0
     db = sqlite3.connect(databases[0])

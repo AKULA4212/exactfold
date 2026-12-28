@@ -84,6 +84,99 @@ def priced_fold(s, previous, salt):
     return "".join(parts)
 
 
+def compact_diagnostic(source, key, limit, count, critical, context):
+    """Price a plain numeric diagnostic preview with the Python ranker.
+
+    This oracle applies to the historical tests. It reuses their independent
+    ranking, clipping and tokenizer. The Rust-only toolchain evidence queue
+    is tested separately on actual compiler and test output.
+    """
+    rows = budget._window(ref.lines_of(source))
+    _, alerts, summaries, order = budget._rank(rows, (), context, critical, False, {})
+    if not alerts:
+        raise AssertionError("Compact diagnostic without an alert")
+
+    def build(items):
+        visible = sum(
+            i in alerts
+            and (not clipped or bool(critical.search(text.partition("|")[2])))
+            for i, text, clipped in items
+        )
+        cuts = sum(clipped for _, _, clipped in items)
+        label = f"[preview {len(items)}/{len(rows)} alerts {visible}/{len(alerts)}"
+        if cuts:
+            label += f" clipped {cuts}"
+        return (
+            label
+            + f" · exactfold get {key}]\n"
+            + "".join(text for _, text, _ in sorted(items))
+        )
+
+    room = limit - count(build([]))
+    important = set(alerts).union(summaries)
+    target = max(10, room // min(3, len(important)))
+    selected = []
+    first_clip = count(" clipped 1")
+    spent = skipped = 0
+    for i in order:
+        label, line = rows[i]
+        plain = line.removesuffix("\n").removesuffix("\r")
+        cap = max(12, room - 4)
+        if i in important and len(important) > 1:
+            cap = min(cap, max(16, target))
+        prefix = label + "|"
+        text = prefix + plain + "\n"
+        cut = len(plain) > cap * 8 or count(text) > cap
+        if cut:
+            part = budget._fragment(
+                plain, alerts.get(i, 0), max(4, cap - count(prefix) - 2), count
+            )
+            if not part:
+                continue
+            text = prefix + part + "\n"
+        cost = count(text) + (first_clip if cut else 0)
+        if selected and spent + cost > room:
+            skipped += 1
+            if skipped >= 16 or room - spent < 5:
+                break
+            continue
+        if cut:
+            first_clip = 0
+        selected.append((i, text, cut))
+        spent += cost
+        if spent > room + 8:
+            break
+    while selected and count(build(selected)) > limit:
+        selected.pop()
+    return build(selected)
+
+
+def flat_template(source, key, prior):
+    """Build the complete alternative for uniform flat JSONL from source."""
+    rows = [json.loads(row) for row in source.splitlines()]
+    names = list(rows[0])
+    assert all(list(row) == names for row in rows)
+    assert source == "".join(json.dumps(row) + "\n" for row in rows)
+    fixed = {
+        name: json.dumps(rows[0][name])
+        for name in names
+        if all(json.dumps(row[name]) == json.dumps(rows[0][name]) for row in rows)
+    }
+    changing = [name for name in names if name not in fixed]
+    layout = ", ".join(json.dumps(name) + ": " + fixed.get(name, "?") for name in names)
+    data = "".join(
+        "A " + json.dumps([row[k] for k in changing], separators=(",", ":")) + "\n"
+        for row in rows
+    )
+    text = (
+        f"[JSONL templates · exactfold get {key}]\n"
+        "Each bare ? takes the next value from the matching row\n"
+        f"A {{{layout}}}\n--\n{data}"
+    )
+    cost = ref.count(text)
+    return ["JSONL templates", text, prior[2], cost] if cost < prior[3] else prior
+
+
 def as_json(obj):
     return json.loads(json.dumps(obj, default=list))
 
@@ -135,6 +228,21 @@ def main():
                 if expected != result:
                     counts["new_zero_counter_policy"] += 1
                 result = expected
+            if name == "preview" and re.match(r"\[preview \d+/\d+ · alerts ", result):
+                # Queries, pointers, changed rows and other selectors have
+                # their own headers. This path is only for plain log rows.
+                if kw.get("q") or kw.get("old"):
+                    raise AssertionError("Unexpected diagnostic scope")
+                result = compact_diagnostic(
+                    *a[:4], NonemptyCounters(a[4]), kw.get("c", 2)
+                )
+                counts["compact_log_previews"] += 1
+            if name == "render" and result[0] == "JSONL":
+                # Check the alternative byte for byte while the unchanged
+                # historical assertions still exercise the Python table.
+                same(flat_template(a[0], a[1], result), native, name)
+                counts["flat_jsonl"] += 1
+                return result
             if name == "fold":
                 expected = priced_fold(*a, **kw)
                 if expected != result:
@@ -312,6 +420,19 @@ def main():
             if cmd[2:3] == ["stats"] and output.returncode == 0:
                 expected = expected_stats(expected)
                 counts["checkpoint_reports"] += 1
+            if "-s" in cmd and expected.startswith(b"[preview "):
+                head, line, body = expected.partition(b"\n")
+                if b"definition excerpt" in head and b"alerts " in head:
+                    fields, marker, key = head.rpartition(" · exactfold get ".encode())
+                    assert marker
+                    expected = (
+                        fields.replace(" · ".encode(), b" ")
+                        + marker
+                        + key
+                        + line
+                        + body
+                    )
+                    counts["compact_definition_header"] += 1
             if (output.returncode, expected) != (second.returncode, second.stdout):
                 raise AssertionError("CLI output or status mismatch")
             counts["paired_cli"] += 1

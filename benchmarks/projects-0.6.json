@@ -1,0 +1,196 @@
+{
+  "projects": {
+    "requests": {
+      "repository": "psf/requests",
+      "ref": "v2.32.5",
+      "commit": "b25c87d7cb8d6a18a37fa12442b5f883f9e41741",
+      "depth": 160
+    },
+    "ripgrep": {
+      "repository": "BurntSushi/ripgrep",
+      "ref": "14.1.1",
+      "commit": "4649aa9700619f94cf9c66876e9549d83420e16c",
+      "depth": 160
+    },
+    "express": {
+      "repository": "expressjs/express",
+      "ref": "v5.1.0",
+      "commit": "cd7d4397c398a3f3ecadeaf9ef6ac1377bd414c4",
+      "depth": 160
+    },
+    "axios": {
+      "repository": "axios/axios",
+      "ref": "v1.7.9",
+      "commit": "b2cb45d5a533a5465c99559b16987e4d5fc08cbc",
+      "depth": 160
+    },
+    "chi": {
+      "repository": "go-chi/chi",
+      "ref": "v5.2.1",
+      "commit": "71307f9b7e4e9527638bc951c42b782cd1560331",
+      "depth": 160
+    },
+    "hiredis": {
+      "repository": "redis/hiredis",
+      "ref": "v1.3.0",
+      "commit": "ccad7ebaf99310957004661d1c5f82d2a33ebd10",
+      "depth": 160
+    },
+    "flask": {
+      "repository": "pallets/flask",
+      "ref": "3.1.1",
+      "commit": "7fff56f5172c48b6f3aedf17ee14ef5c2533dfd1",
+      "depth": 160
+    },
+    "bat": {
+      "repository": "sharkdp/bat",
+      "ref": "v0.25.0",
+      "commit": "25f4f96ea3afb6fe44552f3b38ed8b1540ffa1b3",
+      "depth": 160
+    },
+    "ky": {
+      "repository": "sindresorhus/ky",
+      "ref": "v1.7.5",
+      "commit": "f9a9f3889752d033f06335868fc44877fca04953",
+      "depth": 160
+    },
+    "jq": {
+      "repository": "jqlang/jq",
+      "ref": "jq-1.7.1",
+      "commit": "71c2ab509a8628dbbad4bc7b3f98a64aa90d3297",
+      "depth": 160
+    },
+    "click": {
+      "repository": "pallets/click",
+      "ref": "8.2.1",
+      "commit": "fd183b2ced1cb5857784fe7fb22f4982f671f098",
+      "depth": 160
+    },
+    "pytest": {
+      "repository": "pytest-dev/pytest",
+      "ref": "8.4.1",
+      "commit": "8d99211f0ce3927eb7ee579f7b4f969da06dc787",
+      "depth": 160
+    },
+    "black": {
+      "repository": "psf/black",
+      "ref": "25.1.0",
+      "commit": "8a737e727ac5ab2f1d4cf5876720ed276dc8dc4b",
+      "depth": 160
+    },
+    "pydantic": {
+      "repository": "pydantic/pydantic",
+      "ref": "v2.11.7",
+      "commit": "5f033e46c54fea1b59b6894d6527daf49475e690",
+      "depth": 160
+    },
+    "serde": {
+      "repository": "serde-rs/serde",
+      "ref": "v1.0.230",
+      "commit": "0233d417233589e5429d6235cacdb93d738d543a",
+      "depth": 1
+    },
+    "thiserror": {
+      "repository": "dtolnay/thiserror",
+      "ref": "2.0.27",
+      "commit": "563313521c16fdc56ace4165939971896474100d",
+      "depth": 1
+    },
+    "async-trait": {
+      "repository": "dtolnay/async-trait",
+      "ref": "0.1.95",
+      "commit": "ea3c96b5764652f9683ee01bb5c9d4e0fcb4244f",
+      "depth": 1
+    },
+    "trybuild": {
+      "repository": "dtolnay/trybuild",
+      "ref": "1.0.128",
+      "commit": "c224867ff60ef8006f00749d938fffc6e95a437f",
+      "depth": 1
+    },
+    "axum": {
+      "repository": "tokio-rs/axum",
+      "ref": "axum-v0.8.9",
+      "commit": "c59208c86fded335cd85e388030ad59347b0e5ae",
+      "depth": 1
+    },
+    "tokio": {
+      "repository": "tokio-rs/tokio",
+      "ref": "tokio-1.55.1",
+      "commit": "72d242f2e21b021a3a2abeac0d60b11acc009e1d",
+      "depth": 1
+    },
+    "futures-rs": {
+      "repository": "rust-lang/futures-rs",
+      "ref": "0.3.34",
+      "commit": "705e6b5c0f06535b1aac1cb1989a172b3d45be8c",
+      "depth": 1
+    },
+    "clap": {
+      "repository": "clap-rs/clap",
+      "ref": "v4.6.10",
+      "commit": "54fac10c7b2287eed9eff478105f86dc69aaf0a4",
+      "depth": 1
+    },
+    "derive_more": {
+      "repository": "JelteF/derive_more",
+      "ref": "v2.1.1",
+      "commit": "f7bb41ac054c060caaf5ff3212e74e42794cb4b4",
+      "depth": 1
+    },
+    "pin-project": {
+      "repository": "taiki-e/pin-project",
+      "ref": "v1.2.0",
+      "commit": "f49edb9596fdf8bb09d48091755e522bb4a119be",
+      "depth": 1
+    },
+    "syn": {
+      "repository": "dtolnay/syn",
+      "ref": "3.0.12",
+      "commit": "bf9c6c3923f583e5d27662eb4878d9047e5ef1b3",
+      "depth": 1
+    },
+    "diesel": {
+      "repository": "diesel-rs/diesel",
+      "ref": "v2.4.1",
+      "commit": "2010fbd64a768bab9fb01882c35f59e5abc1d855",
+      "depth": 1
+    },
+    "rust-clippy": {
+      "repository": "rust-lang/rust-clippy",
+      "ref": "e91efe6702c60319634a7b0537c716d10a53e178",
+      "commit": "e91efe6702c60319634a7b0537c716d10a53e178",
+      "depth": 1
+    },
+    "zerocopy": {
+      "repository": "google/zerocopy",
+      "ref": "v0.8.66",
+      "commit": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+      "depth": 1
+    },
+    "darling": {
+      "repository": "TedDriggs/darling",
+      "ref": "v0.24.1",
+      "commit": "6b68cbe74cf5a7684c406f09558afc854022f824",
+      "depth": 1
+    },
+    "pin-project-lite": {
+      "repository": "taiki-e/pin-project-lite",
+      "ref": "v0.2.19",
+      "commit": "84b4841c36fc562b54b8c4be8f31d741cf20dc83",
+      "depth": 1
+    },
+    "tracing": {
+      "repository": "tokio-rs/tracing",
+      "ref": "tracing-0.1.45",
+      "commit": "d7c901a60ce5a4f4875c4952d14c9d32ca71a71c",
+      "depth": 1
+    },
+    "serde_with": {
+      "repository": "jonasbb/serde_with",
+      "ref": "v3.25.0",
+      "commit": "d32ab8afca00a5cb56bf522de7340217f8661748",
+      "depth": 1
+    }
+  }
+}

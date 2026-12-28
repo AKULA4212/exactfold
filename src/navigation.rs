@@ -118,6 +118,24 @@ impl Language {
             ensure!(names.iter().all(|n| valid_python(n)), "Invalid Python name");
             return python::source(s, names, related);
         }
+        self.index(s, names, related, None)?.finish(related)
+    }
+
+    pub(crate) fn index<'a>(
+        self,
+        s: &'a str,
+        names: &[String],
+        related: bool,
+        focus: Option<(usize, usize)>,
+    ) -> Result<Index<'a>> {
+        #[cfg(not(feature = "syntax"))]
+        let _ = focus;
+        ensure!(self != Self::Diff, "Use -s PATH or -L for Git patches");
+        let mut map = Index::new(s, self, names);
+        if self == Self::Python {
+            python::index(&mut map)?;
+            return Ok(map);
+        }
         ensure!(
             !s.as_bytes()
                 .windows(2)
@@ -125,20 +143,19 @@ impl Language {
                 && !s.ends_with('\r'),
             "Use LF or CRLF for source navigation"
         );
-        let mut map = Index::new(s, self, names);
         if self == Self::Markdown {
             ensure!(!related, "--related applies to code, not Markdown headings");
             markdown::index(&mut map)?;
         } else {
             #[cfg(feature = "syntax")]
-            crate::syntax::index(&mut map, related)?;
+            crate::syntax::index(&mut map, related, focus)?;
             #[cfg(not(feature = "syntax"))]
             anyhow::bail!(
                 "{} needs a build with the syntax feature. Use -q.",
                 self.as_str()
             );
         }
-        map.finish(related)
+        Ok(map)
     }
 }
 
@@ -169,6 +186,28 @@ pub(crate) struct Entry {
     pub kind: &'static str,
     pub start: usize,
     pub end: usize,
+}
+
+impl Entry {
+    // Keep indentation and the original line ending when possible.
+    // Don't pull unrelated functions into a one-line selection.
+    pub(crate) fn clip(&self, text: &str, first: usize, next: usize) -> (usize, usize) {
+        let start = if text[first..self.start].trim().is_empty() {
+            first
+        } else {
+            self.start
+        };
+        let end = if matches!(text[self.end..next].trim(), "" | ";") {
+            next
+        } else {
+            self.end
+        };
+        (start, end)
+    }
+}
+
+pub(crate) fn fits_index(total: usize, entries: usize, name: usize) -> bool {
+    total <= 8 * 1024 * 1024 && entries < 65_536 && name <= 4096
 }
 
 pub(crate) struct Index<'a> {
@@ -208,9 +247,7 @@ impl<'a> Index<'a> {
     pub fn add(&mut self, entry: Entry) -> Result<bool> {
         self.total += entry.name.len();
         ensure!(
-            self.total <= 8 * 1024 * 1024
-                && self.entries.len() < 65_536
-                && entry.name.len() <= 4096
+            fits_index(self.total, self.entries.len(), entry.name.len())
                 && entry.start < entry.end
                 && self.text.get(entry.start..entry.end).is_some(),
             "Source too complex to index safely. Use -q or a line range."
@@ -273,20 +310,12 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 let (a, b) = span(e);
-                let mut start = e.start;
-                // Keep indentation and the original line ending when possible.
-                // Don't pull unrelated functions into a one-line selection.
-                let first = offsets[a - 1];
-                if self.text[first..start].trim().is_empty() {
-                    start = first;
-                }
-                let next = offsets.get(b).copied().unwrap_or(self.text.len());
-                let suffix = &self.text[e.end..next];
-                end = if matches!(suffix.trim(), "" | ";") {
-                    next
-                } else {
-                    e.end
-                };
+                let start;
+                (start, end) = e.clip(
+                    self.text,
+                    offsets[a - 1],
+                    offsets.get(b).copied().unwrap_or(self.text.len()),
+                );
                 out.spans.push((a, b));
                 out.fragments.push((start, end));
                 writeln!(out.body, "{a}-{b} {}", e.name)?;

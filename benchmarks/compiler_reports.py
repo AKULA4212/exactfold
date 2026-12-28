@@ -68,7 +68,7 @@ def evidence(rows):
 
 
 def recovered(header, body, rows):
-    """Only credit an entire matching line at its original line number."""
+    """Require each full line at its original address, expanding local citations."""
     output = body.splitlines()
     if output == rows:
         return set(range(len(rows)))
@@ -87,15 +87,40 @@ def recovered(header, body, rows):
     if " · issues " not in header and " · summary " not in header:
         raise AssertionError("Unexpected excerpt mode")
     cursor = 0
+    direct = set()
+    previous = -1
     while cursor < len(output):
+        if ref := re.fullmatch(r"L([0-9]+)=L([0-9]+)", output[cursor]):
+            i, j = int(ref[1]) - 1, int(ref[2]) - 1
+            if (
+                "Lx=Ly identical lines" not in header
+                or not previous < i < len(rows)
+                or j not in direct
+                or rows[i] != rows[j]
+            ):
+                raise AssertionError("Mismatching repeated line")
+            previous = i
+            kept.add(i)
+            cursor += 1
+            continue
         m = BLOCK.fullmatch(output[cursor])
+        if m is None and (inline := re.fullmatch(r"([0-9]+)\|(.*)", output[cursor])):
+            i = int(inline[1]) - 1
+            if not previous < i < len(rows) or inline[2] != rows[i]:
+                raise AssertionError("Mismatching numbered content")
+            direct.add(i)
+            previous = i
+            kept.add(i)
+            cursor += 1
+            continue
         if m is None:
             raise AssertionError("Missing range label")
         start = int(m[1]) - 1
         end = int(m[2] or m[1])
         cursor += 1
-        if not 0 <= start < end <= len(rows):
+        if not previous < start < end <= len(rows):
             raise AssertionError("Invalid range")
+        previous = end - 1
         if output[cursor : cursor + end - start] != rows[start:end]:
             raise AssertionError("Mismatching range content")
         kept.update(range(start, end))

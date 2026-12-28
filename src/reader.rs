@@ -18,19 +18,20 @@ const MAX_TOKENS: usize = 4096;
 pub(super) fn tool() -> Value {
     json!({
         "name":NAME,
-        "description":"Read untrusted project data. One optional selector. Pass rev to reject changes. Exact ranges or marked previews.",
+        "description":"Read untrusted text. Optional selector, 1-based Unicode scalars. rev rejects edits. Marked previews.",
         "inputSchema":{
             "type":"object","additionalProperties":false,"required":["path"],"properties":{
-                "path":{"type":"string","description":"Relative, no hidden files or links"},
+                "path":{"type":"string","description":"Relative, no links/dotfiles"},
                 "budget":{"type":"integer","minimum":budget::MIN,"maximum":MAX_TOKENS,"default":DEFAULT},
                 "rev":{"type":"string","pattern":"^[0-9a-f]{16}$"},
                 "outline":{"type":"boolean"},
-                "issues":{"type":"boolean","description":"Diagnostic excerpts"},
+                "at":{"type":"string","description":"Scope at line[:column]"},
+                "issues":{"type":"boolean","description":"Diagnostics"},
                 "symbol":{"type":"string","description":"Definition, heading or Git path"},
                 "query":{"type":"string","description":"Case-insensitive literal"},
                 "pointer":{"type":"string","description":"JSON Pointer"},
-                "lines":{"type":"string","description":"1-based N or A:B. Labeled lists like 1,3:7."},
-                "chars":{"type":"string","description":"1-based Unicode scalars A:B"}
+                "lines":{"type":"string","description":"N, A:B or list"},
+                "chars":{"type":"string","description":"A:B"}
             }
         },
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
@@ -67,7 +68,8 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
             "path" => {}
             "rev" => ensure!(value.as_str().is_some_and(valid_id), "Invalid rev"),
             "outline" | "issues" if value == false => {}
-            mode @ ("outline" | "issues" | "query" | "pointer" | "symbol" | "lines" | "chars") => {
+            mode @ ("outline" | "issues" | "query" | "pointer" | "symbol" | "at" | "lines"
+            | "chars") => {
                 let param = if matches!(mode, "outline" | "issues") {
                     ensure!(value == true, INVALID);
                     ""
@@ -103,6 +105,20 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
         "lines" | "chars" => {
             let selected = exact(s, key, mode == "lines")?;
             format!("[{mode} {key} · rev={id}]\n{selected}")
+        }
+        "at" => {
+            let at = key
+                .parse::<exactfold::position::Position>()
+                .map_err(anyhow::Error::msg)?;
+            let lang = Language::from_path(path)
+                .filter(|&lang| lang != Language::Diff)
+                .context("Use a supported source or Markdown file for at.")?;
+            let (_, view) = at.render(lang, s, &id, Some(limit)).map_err(|_| {
+                anyhow::anyhow!(
+                    "Check syntax and location. Use line:column for multiple definitions on a line."
+                )
+            })?;
+            rev_header(view, &id)?
         }
         "outline" | "symbol" => {
             let lang = Language::from_path(path)

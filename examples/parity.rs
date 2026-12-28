@@ -6,6 +6,25 @@ use serde_json::{Value, json};
 use std::io::{BufRead, stdin};
 
 fn probe(v: &Value) -> Value {
+    if v[0] == "counts" {
+        use exactfold::tokens::within;
+        let lengths = v[1]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let text = item.as_str().unwrap();
+                let n = count(text);
+                assert_eq!(within(text, n), Some(n));
+                assert_eq!(within(text, n + 1), Some(n));
+                if n > 0 {
+                    assert_eq!(within(text, n - 1), None);
+                }
+                n
+            })
+            .collect::<Vec<_>>();
+        return json!(lengths);
+    }
     let s = v[1].as_str().unwrap();
     let t = v[2].as_str().unwrap_or_default();
     match v[0].as_str().unwrap() {

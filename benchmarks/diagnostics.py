@@ -127,13 +127,22 @@ def main():
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
     parser.add_argument("--budgets", default="80,120,160,240,400,800")
+    parser.add_argument(
+        "--both-issues",
+        action="store_true",
+        help="Also test --issues with two or zero context lines on both binaries (0.5+)",
+    )
     args = parser.parse_args()
     caps = sorted({int(x) for x in args.budgets.split(",")})
     if not caps or min(caps) < 80:
         parser.error("Use positive budgets of 80 or more.")
     groups = capture()
     output = {"encoding": "o200k_base", "replay_exit": 17, "runs": []}
-    for path, flags in [(args.old, []), (args.new, []), (args.new, ["--issues"])]:
+    variants = [(args.old, []), (args.new, []), (args.new, ["--issues"])]
+    if args.both_issues:
+        variants.append((args.old, ["--issues"]))
+        variants.extend((exe, ["--issues", "-C", "0"]) for exe in (args.old, args.new))
+    for path, flags in variants:
         with tempfile.TemporaryDirectory() as work:
             client = Client(path, work)
             results = {}

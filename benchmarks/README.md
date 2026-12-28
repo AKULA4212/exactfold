@@ -2,6 +2,85 @@
 
 These checks count text that a person or agent would actually receive, including the recovery header. Every shortened view must fit its requested budget when counted by independent Python `tiktoken`. Each one is read back by ID and compared byte for byte with the input. A missing fact is a miss even when the file can be recovered. An unchanged raw output needs no snapshot.
 
+## Compare 0.5.1 with 0.6.0
+
+Start in a trusted **v0.6.0** source tree on Linux. Use absolute paths to both executables. The [report](../BENCHMARKS.md) and [aggregate results](../measurements-0.6.0.json) describe this run. The public data contains no user transcripts.
+
+### Set up the fixed public data
+
+The commands below use Bash, Git, ripgrep and Python 3.11. The first tokenizer call may download its vocabulary. The optional `--fetch` step downloads Git objects from 32 public GitHub repositories. It creates only missing project directories, with no working-tree checkout, no submodules and no project builds. Run `corpus.py` without `--fetch` to check revisions in an existing local directory. Shallow repositories need sufficient first-parent history. The [manifest](projects-0.6.json) pins every revision.
+
+```bash
+python3 -m venv .venv
+py="$PWD/.venv/bin/python"
+"$py" -m pip install tiktoken==0.14.0 pytest==9.2.0
+old=/absolute/path/to/exactfold-0.5.1
+new=/absolute/path/to/exactfold-0.6.0
+work=$(mktemp -d)
+root="$work/projects"
+manifest=benchmarks/projects-0.6.json
+"$py" benchmarks/corpus.py "$root" --fetch
+"$py" benchmarks/corpus.py "$root"
+pair=("$old" "$new" "$root")
+all=(--manifest "$manifest")
+```
+
+For the six Python projects alone, append `--only requests flask click pytest black pydantic` to the corpus commands. The coordinate test can run on that subset. For a smaller ordinary run, fetch the ten projects in [ten-projects.json](ten-projects.json) and omit `"${all[@]}"` from the command. Do not mix totals from different manifests.
+
+### Ordinary output, search and JSON Lines
+
+```bash
+"$py" benchmarks/ordinary.py "${pair[@]}" "${all[@]}" > "$work/ordinary.json"
+"$py" benchmarks/ordinary.py "${pair[@]}" "${all[@]}" --budget 400 > "$work/capped.json"
+"$py" benchmarks/search.py "${pair[@]}" "${all[@]}" --git > "$work/search.json"
+"$py" benchmarks/jsonl.py "${pair[@]}" "${all[@]}" > "$work/jsonl.json"
+```
+
+- `ordinary.py` reads a tree listing and a deterministic sample of distinct blobs per project, at most 64 per category and 64 KiB per file. It builds separate search tasks with up to 400 hits per literal term. The new locations and template formats have independent decoders. Unchanged outputs are included. Check the `excluded` field before comparing totals.
+- `search.py` materializes regular code files in temporary directories, invokes ripgrep with and without headings, columns and color, and can run `git grep` in a temporary repository. Queries are independent. Compare the native heading form when a consumer does not need repeated paths.
+- `jsonl.py` passes exactly the same bytes from one `rg --json` command to both executables. Real elapsed-time fields vary on reruns. The validator checks object order, numeric spelling and the complete row sequence.
+
+### Follow up without repeating the first reply
+
+```bash
+"$py" benchmarks/remainder.py "$new" "$root" "${all[@]}" -b 400 --next-cap 120 > "$work/rest400.json"
+"$py" benchmarks/remainder.py "$new" "$root" "${all[@]}" -b 800 --next-cap 400 > "$work/rest800.json"
+"$py" benchmarks/coordinates.py "${pair[@]}" --depth 120 --cap 400 > "$work/at.json"
+```
+
+The first two runs reconstruct every eligible numbered preview from its first reply and its **uncapped** supplement. They compare the result and an independent `get ID` with the source bytes. `--next-cap` separately tests a bounded supplement, then retries uncapped. A labeled full fallback is counted at its actual cost. Structured previews are counted separately.
+
+For Python, `coordinates.py` takes the first nonblank added line from each modified hunk in 120 consecutive first-parent diffs. The standard library AST determines the innermost class or function, including decorators. It checks the complete text, a capped view and any listed remaining ranges. The outline baseline uses the exact line range from the outline. Both sides start with a saved snapshot. Reuse scenarios charge one outline per file version or skip definitions already returned in full.
+
+### Diagnostic evidence and second reads
+
+```bash
+"$py" benchmarks/followup.py "$old" "$root" --legacy > "$work/old-compiler.json"
+"$py" benchmarks/followup.py "$new" "$root" > "$work/compiler.json"
+"$py" benchmarks/followup.py "$new" "$root" --zero-context > "$work/zero.json"
+"$py" benchmarks/diagnostics.py "$old" "$new" --both-issues > "$work/diagnostics.json"
+```
+
+`followup.py` reuses the 18 compiler report revisions from [0.5.1](../measurements-0.5.1.json). It scores the union of original line numbers returned by each policy. An identical line reference must point to a literal anchor in the same response, at most 32 rows and 4,096 bytes back. A retry is triggered solely by the first `preview` header. `second_cap` also caps the second reply, so evidence may remain missing.
+
+`diagnostics.py` **runs generated test programs in temporary directories**, including mutations of this project's own tests. The full toolchain is listed below. Run this from a trusted checkout. `--both-issues` requires two executables with `--issues` support. It measures matched options in the same capture. Timestamps, paths, tool versions and timings can change counts. Synthetic cases and live command output are reported in separate groups.
+
+### Runtime and independent verification
+
+```bash
+"$py" benchmarks/latency.py "${pair[@]}" "${all[@]}" --with-jsonl --rounds 13 > "$work/time.json"
+"$py" benchmarks/latency.py "${pair[@]}" "${all[@]}" --with-jsonl --rounds 13 -b 400 > "$work/time400.json"
+"$py" benchmarks/latency.py "$new" "$old" "$root" "${all[@]}" --with-jsonl --rounds 13 -b 400 > "$work/reversed400.json"
+cp -- "$new" "$work/control"
+"$py" benchmarks/latency.py "$work/control" "$new" "$root" "${all[@]}" --with-jsonl --rounds 13 -b 400 --same-output > "$work/control400.json"
+cargo build --locked --release --example parity
+"$py" benchmarks/counter.py target/release/examples/parity > "$work/counter.json"
+"$py" -m pip install mcp==1.30.0
+"$py" benchmarks/mcp_client.py "$new"
+```
+
+Run each timing comparison alone on an otherwise quiet host. The sampler validates the replies, then alternates launch order and takes the median for each input and version. Timing includes spawning a fresh process, input, output and its snapshot work. `total_ratio` divides the sums of per-input medians. `median_ratio` is the median of individual paired ratios. Lower is faster. For the control, use two byte-identical copies on the same filesystem with execute permission. The published control used a second clean build. A single host does not predict speed on another processor or filesystem.
+
 ## Compare 0.4.1 with 0.5.1
 
 Run from the root of a trusted v0.5.1 checkout. Use absolute paths to the two static executables. Python is only needed for the benchmarks. The first tokenizer call may download the vocabulary. The [release tables](../BENCHMARKS.md) and [aggregate JSON](https://github.com/AKULA4212/exactfold/blob/v0.5.1/measurements-0.5.1.json) include both the wins and the cases where a shorter view cost more overall.

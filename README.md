@@ -6,6 +6,17 @@
 
 ExactFold is a local Rust CLI for Linux x86-64 and ARM64. It counts text tokens, folds repeated output, compares snapshots and lets you put a hard limit on a preview. The static binary includes the tokenizer and parsers. It needs no API key, Python runtime or background service.
 
+**Start with the clue you have.** When you know both endpoints, read the range directly. If you have only a line number, a failing test or an incomplete reply, try one of these.
+
+| Starting point | Command |
+|---|---|
+| A compiler points to line 58 | `exactfold --at 58 src/runner.rs` |
+| A check might print thousands of lines | `exactfold run --issues -C 0 -b 400 -- cargo check` |
+| A numbered log preview from `exactfold -b 400 build.log` | `exactfold get ID --after-preview 400` |
+| A stream of nested records | `rg --json 'timeout' src \| exactfold` |
+
+Replace `ID` with the printed snapshot ID. A diagnostic preview needs the same `--issues` and `-C` settings when you follow up. [How to read the rest](#read-the-rest-of-a-preview).
+
 ## Try it
 
 One line changed in an 800-line report. A full second read costs **1,600 tokens**. Here the second command returns **63**, including both recovery IDs.
@@ -30,7 +41,7 @@ seq 1 800 | sed '400s/.*/changed/' | exactfold -k example
 
 The first command saves the baseline and prints a short receipt. Its tokens are separate from the 63 above. The example uses generated data. Try `exactfold get @example 398:402` for the changed line and its neighbors or `exactfold get 436ae9782c812a87 400:400` for the old line. Plain `get ID` returns the exact bytes while the snapshot is retained.
 
-**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-demo.html) and open it locally, or run these after installation.
+**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-demo.html) and open it locally, or run these after installation.
 
 ```bash
 exactfold cost --demo
@@ -41,7 +52,7 @@ Choose a cap in the report, then move the slider to see how often you can reopen
 
 ## Install
 
-Download a [0.5.1 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.5.1). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
+Download a [0.6.0 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.6.0). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
 
 ```bash
 (
@@ -51,8 +62,8 @@ Download a [0.5.1 release archive and checksums](https://github.com/AKULA4212/ex
     *) echo "Use a source build on this architecture." >&2; exit 1 ;;
   esac
   cd "$(mktemp -d)"
-  base=https://github.com/AKULA4212/exactfold/releases/download/v0.5.1
-  name=exactfold-0.5.1-linux-$arch
+  base=https://github.com/AKULA4212/exactfold/releases/download/v0.6.0
+  name=exactfold-0.6.0-linux-$arch
   curl -fsSLO "$base/$name.tar.gz"
   curl -fsSLO "$base/SHA256SUMS"
   sha256sum --check --strict --ignore-missing SHA256SUMS
@@ -62,10 +73,10 @@ Download a [0.5.1 release archive and checksums](https://github.com/AKULA4212/ex
 )
 ```
 
-Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.5.1`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
+Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.6.0`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.5.1/install.sh" --rollback
+bash "$HOME/.local/share/exactfold/releases/0.6.0/install.sh" --rollback
 ```
 
 On a first install, rollback removes only the launcher. Versioned files remain. The executable also runs directly from the extracted archive.
@@ -77,7 +88,7 @@ To build **from source**, use `cargo build --release --locked` with current stab
 The archive includes [tour.sh](tour.sh). After installation run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.5.1/tour.sh"
+bash "$HOME/.local/share/exactfold/releases/0.6.0/tour.sh"
 ```
 
 To test the extracted binary without installing it, use `bash tour.sh ./exactfold` in the extracted directory. The tour needs Bash 4.4+, GNU coreutils, grep, sed and cmp. It works offline in a private temporary directory and creates its own examples. It leaves the active snapshot history alone.
@@ -87,6 +98,8 @@ To test the extracted binary without installing it, use `bash tour.sh ./exactfol
 | Two versions of an 800-line sequence | 3,205 | 126 | Both originals and the new line |
 | A failed check among 449 successes | 4,958 | 192 | Exit 17, one launch, the error at line 237 and a read of lines 224–225 and 248 |
 | A small Git patch | 89 | 71 | All four edit rows and their positions |
+| The definition containing line 99 | 1,083 | 53 | The function against its original source lines |
+| A long line after the same preview | 1,722 | 1,379 | Full reread versus the missing suffix, including the first reply |
 | A two-letter reply | **4** | 7 | Unchanged output and the extra command cost |
 
 These generated examples include modeled command text and the replies. Extra verification reads are excluded. The failed check uses a partial preview. For real patch histories and mixed outputs see [measurements](BENCHMARKS.md).
@@ -119,7 +132,37 @@ For existing logs use `exactfold --issues -b 400 build.log` or `exactfold pack -
 
 `exactfold -L 5,22:28,55 build.log` selects lines from a file. Lists take up to 64 one-based, inclusive ranges. They are sorted, labeled and merged where overlapping or adjacent. The entire list fails if any line is missing or the result exceeds the cap. A single `exactfold get ID 5` returns the raw line without a label.
 
-For Rust compiler failures, 0.5.1 keeps secondary locations, distant `help:` messages and suggested edits when they fit. Try `exactfold run --issues -C 0 -- cargo check` for less surrounding text. A tight cap can omit suggestions. [Compare the saved compiler reports](BENCHMARKS.md#rust-compiler-reports).
+For short reports try `exactfold run --issues -C 0 -- cargo check`. The filter can show `L31=L8` for an identical line already printed nearby in this answer. Suggested edits, locations and secondary messages can be omitted from a partial response. [See the trade-off on compiler output](BENCHMARKS.md#rust-compiler-reports).
+
+### Read the rest of a preview
+
+After `exactfold -b 400 build.log`, look for a header such as `[preview 12/80 …]` and numbered rows. If you still need the rest, keep that reply and use its ID.
+
+```bash
+exactfold get ID --after-preview 400
+```
+
+- `[rest …]` supplies the remaining rows. `[L8:14]` introduces seven literal lines. A new `8|` replaces row 8. `8+|` replaces its final ellipsis with the missing suffix. `[full]` means the following text is the whole input.
+- For `exactfold run --issues -C 0 -b 400 -- cargo check` use `exactfold get ID --issues -C 0 --after-preview 400`. This requests remaining **recognized diagnostics**. Ordinary log lines may still be missing. A second `-b N` permits another partial reply.
+- Use the explicit ID, original budget and original `-C`. ExactFold records up to eight preview settings per snapshot. If the receipt has expired, the format changed, the response was structured, or you no longer have the first reply, use `exactfold get ID` while the original is retained. A snapshot ID alone does not tell the program what you read.
+- If you already need every byte, read the original once. For a known range, ask for that range. The extra command and labels can outweigh a small saving.
+
+### Read the definition at a line
+
+```bash
+exactfold --at 58 src/runner.rs
+exactfold get ID --at 58:4 -b 400
+```
+
+The first command in this checkout finds `command_key`. The optional column counts Unicode scalar values, starting at 1 like the line. Use a column when two definitions share a line. `--at` selects the innermost supported definition or Markdown section. Outside a definition you may get a single line marked `line only`. For a Git patch, choose the path with `-s` instead.
+
+If a selected preview says `rest 18:37`, read `exactfold get ID 18:37` to complete that selection. After a clipped fragment you can repeat `--at` without the cap. Paths and IDs refer to the captured file, so check the working tree before changing it.
+
+### Read search hits or a JSON stream
+
+If you control the search and only need matching lines, try `rg --heading --line-number 'timeout' src` first. For existing `path:line:match` output, a `locations` header means a bare line number repeats the most recent path. ExactFold refreshes the path before a long run becomes hard to follow.
+
+A `JSONL templates` view shares record shapes. Replace each unquoted `?` from left to right with the next value from that row’s array. This preserves the order of records and the spelling of numbers. Use `get ID` for machine input.
 
 ### Navigate a source tree or a patch
 
@@ -173,16 +216,19 @@ Replace `ID` with the printed ID and use names you saved earlier for `@before` a
 
 ## What counts as a saving?
 
-On 6,212 local tool results, ordinary 0.5.1 returned **39,767 fewer tokens** than 0.4.1. Compared with reading everything directly, savings were **2.01%** after modeling pipeline commands and a full read of 10% of changed views. With `-b 400` the estimate rose to **52.15%**, with 2,808 partial previews. Reopening every changed view in full cost more than reading the inputs directly.
+On 6,212 local tool results the ordinary mode returned **23,829 fewer tokens** than 0.5.1. After adding pipeline commands and modeling full reads of 10% of changed views, savings against the original text were **2.33%**. The percentage estimates below charge commands on both the initial view and the follow-up.
 
-| Check on the same inputs | 0.4.1 | 0.5.1 |
+| Same inputs | 0.5.1 | 0.6.0 |
 |---|---:|---:|
-| Ordinary tokens returned from 4,307,060 | 4,114,783 | 4,075,016 |
-| Visible details across 42 failure logs at 240 tokens each | 248/260 | 260/260 |
-| Same logs at 400, including command prefixes, using `--issues` in 0.5.1 | 15,102 | 11,647 |
-| Several ranges per read, 710 tasks across six projects | 88,853 | 82,901 |
+| Ordinary replies, starting from 4,307,060 tokens | 4,075,016 | 4,051,187 |
+| Replies capped at 400, before follow-ups | 1,625,782 | 1,627,651 |
+| Partial previews at 400 | 2,808 | 2,794 |
+| Net reduction at 400, 10% full reads | 52.15% | 52.10% |
+| Net reduction at 400, 10% readbacks using the rest when supported | 52.15% | **53.71%** |
 
-[Download the interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-benchmarks.html) · [Methods and limitations](BENCHMARKS.md) · [Reproduce the public checks](benchmarks/README.md). Open the downloaded HTML locally to choose a cap, readback policy and language. These measurements count `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
+At 400 the new first replies cost slightly more overall. Reading the rest of a plain preview was cheaper than rereading the original in 2,611 of 2,793 cases. It cost more in 178. Reading back every changed reply would cost more than starting with the raw inputs. The 10% rate is a modeling assumption. In separate launch tests, capped calls took 3–5% longer overall. The [timing table](BENCHMARKS.md#launch-time) includes the control.
+
+[Download the interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-benchmarks.html) · [Methods and limitations](BENCHMARKS.md) · [Reproduce the public checks](benchmarks/README.md). Open the downloaded HTML locally to choose a cap, readback policy and language. These measurements count `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
 
 - Ordinary views must save at least 36 tokens and 10% including their header. Candidates include runs, numeric templates, shared paths, JSON tables and short legends for repeated phrases. A legend maps each symbol to a JSON-quoted string. The original remains retrievable.
 - `-b N` explicitly permits a partial preview, minimum 80 tokens including the header. Each pack has a shared cap. Search results and symbol selections are also subsets. A missing line in a preview proves nothing about the original.

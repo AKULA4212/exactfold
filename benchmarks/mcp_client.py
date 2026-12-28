@@ -85,6 +85,13 @@ async def smoke(binary: str):
             assert body == "first\r\nlast"
             rev = re.search(r"rev=([0-9a-f]{16})\]", head)[1]
             listed = await client.list_tools()
+            if "at" in listed.tools[0].inputSchema["properties"]:
+                section = await client.call_tool(
+                    name, {"path": "doc.md", "at": "3:1", "rev": rev}
+                )
+                assert not section.isError
+                label, view = section.content[0].text.split("\n", 1)
+                assert view == "# Reader\r\nfirst\r\nlast" and f"rev={rev}" in label
             if "issues" in listed.tools[0].inputSchema["properties"]:
                 blocks = await client.call_tool(
                     name, {"path": "doc.md", "lines": "3,1", "rev": rev}
@@ -155,6 +162,16 @@ async def run(binary: str):
                 totals["needs_followup"] += 1
                 continue
             assert f"{first}-{last} {name}\n" in text and expected in text, file
+            if "at" in tool.inputSchema["properties"]:
+                origin = {"path": file, "at": str(first), "budget": 4096}
+                by_line = await client.call_tool(tool.name, origin)
+                assert not by_line.isError
+                shown = by_line.content[0].text
+                assert shown.split("\n", 1)[1] == expected and cost(shown) <= 4096, file
+                totals["at_verified"] += 1
+                totals["at_excluding_schema"] += cost(
+                    {"name": tool.name, "arguments": origin}
+                ) + cost(shown)
             totals["verified"] += 1
             # Charge for the arguments as well as the entire response text.
             mcp = cost({"name": tool.name, "arguments": args}) + cost(text)

@@ -199,6 +199,57 @@
         font-size: 13px;
         line-height: 1.45;
       }
+      #read-method {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        margin: 4px 0 9px;
+        padding: 3px;
+        background: #0c2228;
+        border: 1px solid #406066;
+        border-radius: 11px;
+      }
+      #read-method button {
+        min-height: 34px;
+        color: #d7e8e5;
+        line-height: 1.3;
+      }
+      #read-method button:hover {
+        background: #1d4147;
+      }
+      #read-method button[aria-pressed='true'] {
+        background: #b7f2e3;
+        color: #102e35;
+      }
+      #impact {
+        color: #91ecd4;
+        font-size: 13px;
+        line-height: 1.45;
+        font-weight: 630;
+        margin: 12px 12px 0 0;
+      }
+      #impact.loss {
+        color: #ffc595;
+      }
+      #rest-help {
+        border-top: 1px solid var(--line);
+        margin-top: 18px;
+        padding-top: 15px;
+        font-size: 14px;
+      }
+      #rest-help summary {
+        cursor: pointer;
+        color: var(--green);
+        font-weight: 650;
+      }
+      #rest-help code {
+        display: inline-block;
+        padding: 7px 10px;
+        margin-top: 12px;
+        background: #eef5f1;
+        overflow-wrap: anywhere;
+        max-width: 100%;
+        border-radius: 7px;
+      }
       .chart {
         margin-top: 18px;
       }
@@ -742,6 +793,7 @@
             <p class="eyebrow" id="baseLabel"></p>
             <div id="source"></div>
             <code id="encoding"></code>
+            <p id="impact" aria-live="polite" hidden></p>
           </div>
           <div>
             <div class="control">
@@ -749,6 +801,10 @@
               <output id="rate" for="read"></output>
             </div>
             <input id="read" type="range" min="0" max="100" step="1" value="10" />
+            <div id="read-method" role="group" hidden>
+              <button type="button" id="use-full" aria-pressed="true"></button>
+              <button type="button" id="use-rest" aria-pressed="false"></button>
+            </div>
             <p id="hint"></p>
           </div>
         </section>
@@ -799,6 +855,11 @@
             </table>
           </div>
           <p class="note" id="method"></p>
+          <details id="rest-help" hidden>
+            <summary id="rest-title"></summary>
+            <code id="rest-cli"></code>
+            <p class="note" id="rest-explain"></p>
+          </details>
         </section>
       </div>
       <footer>
@@ -873,7 +934,10 @@
           prefix: ['Shared prefixes', 'Общие начала строк'],
           numbered: ['Numbered rows', 'Нумерация'],
           series: ['Number sequence', 'Ряды чисел'],
-          aliases: ['Phrase key', 'Легенда'],
+          aliases: ['Phrase key', 'Словарь фраз'],
+          locations: ['Grouped paths', 'Пути по группам'],
+          position: ['By line number', 'По номеру строки'],
+          'JSONL templates': ['JSONL templates', 'Шаблоны JSONL'],
           paths: ['Shared paths', 'Пути'],
           repeat: ['Duplicate blocks', 'Повторы фрагментов'],
         };
@@ -881,6 +945,68 @@
       }
       const sweep = data.sweep || [];
       let selected = data;
+      let useRest = false;
+      const capped = (report) => report.views.find((row) => row.view === 'capped');
+      const available = [data, ...sweep].some((item) => capped(item)?.after_preview?.eligible);
+      const readTokens = (row) =>
+        useRest && row.after_preview ? row.after_preview.total_with_fallback : row.full_restore_tokens;
+      function updateMethod(fraction) {
+        const cap = selected.budget;
+        const stats = capped(selected)?.after_preview;
+        const eligible = stats?.eligible || 0;
+        el('read-method').hidden = !available;
+        el('impact').hidden = !available;
+        el('rest-help').hidden = !eligible;
+        if (!available) {
+          put('hint', say(
+            'How often do you need the full text after a shorter reply? Adjust the slider to recalculate.',
+            'Как часто после сокращения нужен весь текст? Передвиньте ползунок для пересчёта.',
+          ));
+          return;
+        }
+        el('read-method').setAttribute('aria-label', say('Readback method', 'Способ повторного чтения'));
+        put('use-full', say('Read in full', 'Читать заново'));
+        put('use-rest', say('Read the rest', 'Дочитать остаток'));
+        el('use-full').setAttribute('aria-pressed', String(!useRest));
+        el('use-rest').setAttribute('aria-pressed', String(useRest));
+        const difference = eligible ? (stats.full_tokens - stats.remainder_tokens) * fraction : 0;
+        const amount = fmt(Math.abs(difference), Math.abs(difference) < 0.1 ? 2 : 1);
+        let impact = say('The two methods cost the same', 'Оба способа стоят одинаково');
+        if (difference > 0) {
+          impact = say('Reading the rest saves ' + amount + ' tokens', (useRest ? 'Дочитывание экономит ' : 'Дочитывание сэкономит ') + amount + ' ток.');
+        } else if (difference < 0) {
+          impact = say('Reading the rest costs ' + amount + ' tokens more', 'Дочитывание дороже на ' + amount + ' ток.');
+        }
+        el('impact').classList.toggle('loss', difference < 0);
+        put('impact', '-b ' + cap + ' · ' + impact);
+        put('hint', eligible
+          ? say(
+              inputs === 1
+                ? 'To read the rest, keep the first numbered preview and its ID.'
+                : fmt(eligible) + ' of ' + fmt(inputs) + ' outputs support this option. Other shortened views use full readback.',
+              inputs === 1
+                ? 'Чтобы дочитать текст, сохраните первый обзор с номерами строк и его ID.'
+                : 'Дочитывание доступно для ' + fmt(eligible) + ' из ' + fmt(inputs) + ' результатов. Для остальных сокращённых ответов учтено полное чтение.',
+            )
+          : say(
+              'No resumable previews at this limit. Both methods use full readback.',
+              'При этом лимите нет подходящих обзоров. Оба способа учитывают полное чтение.',
+            ));
+        if (!eligible) return;
+        const context = data.context ?? 2;
+        put('rest-title', say('How readback is measured', 'Как посчитано дочитывание'));
+        put('rest-cli', 'exactfold get ID --after-preview ' + cap + (context === 2 ? '' : ' -C ' + context));
+        const all = fmt(stats.full_tokens);
+        const rest = fmt(stats.remainder_tokens);
+        const wins = fmt(stats.smaller);
+        const losses = fmt(stats.larger);
+        put('rest-explain', say(
+          'If you reopen each eligible preview once, full reads cost ' + all + ' tokens and reading the rest costs ' + rest +
+            ', including commands. Cheaper in ' + wins + ' cases, costlier in ' + losses + '. Use the ID from the plain numbered preview in the same session and keep that preview available. This report saves no snapshots.',
+          'Если один раз открыть каждый подходящий результат, полное чтение обойдётся в ' + all + ' ток., а дочитывание в ' + rest +
+            ' ток. с учётом команд. Случаев с экономией ' + wins + ', с перерасходом ' + losses + '. Нужны первый обзор с номерами строк и его ID в том же сеансе. Этот отчёт не сохраняет снимков.',
+        ));
+      }
       // Build once so mouse, keyboard and screen-reader focus survive a change.
       const limits = sweep.map((item) => {
         const button = make('button');
@@ -912,8 +1038,8 @@
           ),
         );
         for (const { item, button, label, saving, fill, part } of limits) {
-          const result = item.views.find((row) => row.view === 'capped');
-          const net = result.net - result.full_restore_tokens * fraction;
+          const result = capped(item);
+          const net = result.net - readTokens(result) * fraction;
           const current = item.budget === selected.budget;
           const delta = percent((100 * net) / data.source);
           const partial = fmt(result.partial) + ' / ' + fmt(inputs);
@@ -940,10 +1066,13 @@
                 ' (' +
                 percent((100 * result.partial) / inputs) +
                 '). ' +
-                say(
-                  'Open the original to verify missing details.',
-                  'Если не хватает деталей, откройте оригинал.',
-                ),
+                (useRest && result.after_preview?.eligible
+                  ? say('For plain numbered previews, run ', 'Дочитать обычный обзор с номерами строк можно командой ') +
+                    el('rest-cli').textContent
+                  : say(
+                      'Open the original to verify missing details.',
+                      'Если не хватает деталей, откройте оригинал.',
+                    )),
             );
         }
       }
@@ -962,7 +1091,7 @@
         put('heading', heading);
         const where = multi
           ? (data.demo
-              ? say('Generated results ', 'Сгенерировано результатов ')
+              ? say('Generated examples measured ', 'Проверено примеров ')
               : say('Outputs measured ', 'Проверено результатов ')) +
             fmt(inputs) +
             say(' of ', ' из ') +
@@ -1016,15 +1145,9 @@
         put('baseLabel', say('Original tokens', 'Исходных токенов'));
         put('source', fmt(source));
         put('encoding', data.encoding);
-        put('readLabel', say('Full readback rate', 'Доля полных перечитываний'));
+        put('readLabel', say('How often is the full text needed?', 'Как часто нужен весь текст?'));
         put('rate', percent(rate));
-        put(
-          'hint',
-          say(
-            'How often will you reopen the full text after a shorter view? Moving the slider updates all estimates.',
-            'Как часто после сокращения нужен полный оригинал? Передвиньте ползунок, чтобы пересчитать расход.',
-          ),
-        );
+        updateMethod(fraction);
         put('chartLabel', say('Estimated tokens', 'Ожидаемый расход'));
         put('outLabel', say('Output', 'Вывод'));
         put('pipeLabel', say('Command', 'Команда'));
@@ -1035,7 +1158,7 @@
         updateLimits(fraction);
         const raw = { view: 'original', shown: source, pipe_tokens: 0, full_restore_tokens: 0 };
         const rows = [raw, ...selected.views].map((row) => {
-          const reads = row.full_restore_tokens * fraction;
+          const reads = readTokens(row) * fraction;
           const total = row.shown + row.pipe_tokens + reads;
           return { ...row, reads, total, net: source - total };
         });
@@ -1096,7 +1219,9 @@
         const table = el('tbody');
         table.replaceChildren();
         for (const row of rows.slice(1)) {
-          const threshold = row.break_even_full_restore_percent;
+          const balance = source - row.shown - row.pipe_tokens;
+          const fees = readTokens(row);
+          const threshold = fees > 0 && balance > 0 ? (100 * balance) / fees : null;
           const howMuch =
             threshold === null
               ? source === row.shown + row.pipe_tokens
@@ -1122,12 +1247,18 @@
         put(
           'method',
           say(
-            'The break-even rate is the full readback frequency at which savings reach zero. Each read includes the original and the retrieval command. Estimates exclude the report, caching, tool metadata and model replies. They do not predict plan usage.',
-            'Порог показывает, как часто можно перечитывать оригинал до исчезновения экономии. Учитываются полный текст и команда чтения. Отчёт, кеширование, служебные данные и ответы модели в расчёт не входят. По этим числам нельзя предсказать расход лимита подписки.',
+            'The break-even rate is how often you can reopen the text before savings reach zero. Each read includes the retrieval command and its output. Estimates exclude the report, caching, tool metadata and model replies. They do not predict plan usage.',
+            'Порог показывает, при какой доле повторных чтений экономия исчезает. Учитываются команда чтения и её результат. Отчёт, кеширование, служебные данные и ответы модели в расчёт не входят. По этим числам нельзя предсказать расход лимита подписки.',
           ),
         );
       }
       el('read').addEventListener('input', render);
+      for (const id of ['use-full', 'use-rest']) {
+        el(id).addEventListener('click', () => {
+          useRest = id === 'use-rest';
+          render();
+        });
+      }
       el('print').addEventListener('click', () => window.print());
       el('lang-en').addEventListener('click', () => {
         ru = false;

@@ -136,7 +136,45 @@ row 'All four edit rows' 'Все четыре изменённые строки'
     "$(tokens edit.diff)" "$(tokens edits)" 'cat edit.diff' 'exactfold --changes edit.diff'
 
 evidence < signed
-# 4. A very short result costs more to wrap.
+# 4. A traceback gives a line. Return the complete enclosing function.
+if grep -Fq -- '--at ' options; then
+    for ((i=1; i<=60; i++)); do
+        printf 'def handle_%d(value):\n    step = %d\n    return value + step\n\n' "$i" "$i"
+    done > handlers.py
+    ef --at 99 handlers.py > enclosing
+    sed -n '97,99p' handlers.py | cmp - <(tail -n +2 enclosing)
+    check_original handlers.py
+    row 'Find the function containing line 99' 'Найти функцию, содержащую строку 99' \
+        "$(tokens handlers.py)" "$(tokens enclosing)" 'cat handlers.py' 'exactfold --at 99 handlers.py'
+    evidence < enclosing
+fi
+
+# 5. Both paths start with the same preview. Verify every byte at the join.
+if grep -Fq -- '--after-preview ' options; then
+    for ((i=1; i<=260; i++)); do
+        printf 'item%d=雪%d/' "$i" "$((i * 3))"
+    done > record
+    ef -b 400 record > first
+    id=$(sha256sum record)
+    id=${id:0:16}
+    grep -Fq -- "exactfold get $id" first
+    ef get "$id" --after-preview 400 > rest
+    grep -q '^1+|' rest
+    start=$(sed -n '2s/^1|//p' first)
+    finish=$(sed -n '2s/^1+|//p' rest)
+    [[ "$start" == *… ]]
+    printf '%s%s' "${start%…}" "$finish" | cmp - record
+    check_original record
+    again=$'exactfold -b 400 record\nexactfold get '"$id"
+    row 'After the same preview, full read vs missing suffix' \
+        'После одного и того же обзора, полный текст или недостающий конец строки' \
+        "$(tokens first record)" "$(tokens first rest)" "$again" "$again --after-preview 400"
+    say 'If you already need everything, read the full text once.' \
+        'Если заранее нужен весь текст, дешевле прочитать его целиком один раз.'
+    printf '\n'
+fi
+
+# 6. A very short result costs more to wrap.
 printf 'OK\n' > tiny
 ef < tiny > same
 cmp tiny same

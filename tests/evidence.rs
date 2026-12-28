@@ -349,3 +349,54 @@ fn rustc_suggestions_survive_far_from_the_primary_span() {
         assert!(out.contains(expected), "{out}");
     }
 }
+
+#[test]
+fn keep_a_short_outcome_without_cutting_the_comparison_operands() {
+    // At the point where a longer assertion snippet first fits, its
+    // "clipped" marker must not silently evict the entire outcome.
+    let log = format!(
+        "{}============ FAILURES ============\n\
+         __________ test_chunks __________\n\
+         test_paging.py:84: in test_chunks\n\
+         E   AssertionError: 'page 7' not found in 'page 8 with {}'\n\
+         ======== short test summary info ========\n\
+         FAILED test_paging.py::test_chunks - AssertionError: {}\n\
+         ========== 1 failed, 39 passed in 0.02s ==========\n",
+        "running task\n".repeat(80),
+        "repeated payload ".repeat(110),
+        "repeated payload ".repeat(110)
+    );
+    for cap in 100..=168 {
+        let reply = budget::preview(
+            &log,
+            &digest(&log),
+            cap,
+            Options {
+                note: "exit 1",
+                structured: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(count(&reply) <= cap, "{cap}");
+        for key in ["test_paging.py:84", "page 7", "page 8", "1 failed"] {
+            assert!(reply.contains(key), "cap {cap} missed {key}\n{reply}");
+        }
+    }
+}
+
+#[test]
+fn prefer_distinct_tap_operands_to_generic_codes() {
+    let source = "ok 1 - ready\n".repeat(60)
+        + "not ok 61 - orders\n  ---\n  location: 'test.mjs:5:4'\n  code: 'ERR_ASSERTION'\n  expected: 10632\n  actual: 72025\n  ...\n"
+        + "not ok 62 - stock\n  ---\n  location: 'test.mjs:9:4'\n  code: 'ERR_ASSERTION'\n  expected: 18374\n  actual: 55528\n  ...\n"
+        + "# tests 62\n# pass 60\n# fail 2\n";
+    for cap in 130..=176 {
+        let reply = preview(&source, cap);
+        for key in [
+            "orders", "stock", "10632", "72025", "18374", "55528", "# fail 2",
+        ] {
+            assert!(reply.contains(key), "cap {cap} missed {key}\n{reply}");
+        }
+    }
+}

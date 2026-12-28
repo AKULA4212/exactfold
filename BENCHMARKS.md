@@ -1,4 +1,166 @@
-# ExactFold 0.5.1 measurements
+# ExactFold 0.6.0 measurements
+
+[Interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-benchmarks.html) · [Aggregate data](measurements-0.6.0.json) · [Reproduce the public checks](benchmarks/README.md#compare-051-with-060) · [Build guide](BUILD.md)
+
+**What should I run?** Read a known small range directly. For a compiler location with unknown boundaries try `--at LINE`. If a failed command might print many pages, try `run --issues -C 0 -b 400`, check its exit status and follow up on any `preview`. For text you must consume in full, start with the original.
+
+These measurements count `o200k_base` tokens in visible text. They say nothing about the cost of hidden messages, model replies, prompt caching or subscription limits. A byte-exact snapshot proves recoverability. It cannot prove a particular preview contained the clue you needed.
+
+## Mixed outputs and the cost of coming back
+
+Both releases processed the same **6,212** local tool results, totaling **4,307,060** tokens, in session order. The first 3,631 and later 2,581 results remain separate in the JSON. The inputs are private. The [earlier sampling notes](#scope-and-exclusions) explain the exclusions. Replaying 0.5.1 reproduced all 72 published counts across the two partitions, their totals and three modes. The later partition has been measured before, so this is a regression check.
+
+| Release · cap | Reply tokens | Partial | With pipe | 10% full | 10% rest |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.5.1 · ordinary | 4,075,016 | 0 | 4.95% | 2.01% | 2.01% |
+| 0.6.0 · ordinary | 4,051,187 | 0 | 5.51% | 2.33% | 2.33% |
+| 0.5.1 · 400 | 1,625,782 | 2,808 | 61.24% | 52.15% | 52.15% |
+| 0.6.0 · 400 | 1,627,651 | 2,794 | 61.20% | 52.10% | 53.71% |
+| 0.5.1 · 800 | 2,465,731 | 1,542 | 41.74% | 33.76% | 33.76% |
+| 0.6.0 · 800 | 2,460,819 | 1,524 | 41.86% | 33.81% | 35.75% |
+
+`Reply tokens` includes headers. `With pipe` is the reduction after charging the pipe command on every call. The last two columns assume an independent 10% chance of rereading each changed answer. The first option charges a full `get ID`. The second uses `--after-preview N` for eligible 0.6.0 previews and a full read for everything else. The 10% rate is hypothetical. The offline comparison lets you change it.
+
+The ordinary gain against 0.5.1 was **23,829** reply tokens, split into 9,032 and 14,797. At 400 the first replies grew by **1,869** tokens and 14 fewer were partial. Returning to every changed answer would cost more than reading all sources once, even with the new follow-up.
+
+### Restore a numbered preview
+
+Each row counts just the second request and reply, after an identical first preview. These totals include every eligible case, even when the new request cost more. The first response and the uncapped supplement reconstructed every eligible source byte for byte. The benchmark also checked a full `get ID` independently.
+
+| Input · cap | Eligible | Cheaper | Costlier | Full fallback | Full read | Remainder | Saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local · 400 | 2,793 | 2,611 | 178 | 174 | 3,749,845 | 3,055,128 | 18.53% |
+| Local · 800 | 1,523 | 1,461 | 62 | 60 | 2,945,935 | 2,112,278 | 28.30% |
+| Public · 400 | 1,967 | 1,958 | 9 | 9 | 5,572,217 | 5,130,282 | 7.93% |
+| Public · 800 | 1,382 | 1,378 | 4 | 4 | 5,199,274 | 4,493,071 | 13.58% |
+
+A labeled `[full]` includes both its own header and a longer command. A result can cost more even if its body is shorter. Structured previews such as a Git patch overview are outside this method. A capped second reply is another preview if it cannot fit. A diagnostic supplement has a different goal, described below.
+
+## Public projects
+
+The [32 fixed revisions](benchmarks/projects-0.6.json) provide a second, reproducible corpus. Both releases receive the same input for each pair. The tables here count **reply text**. The aggregate JSON separately charges pipes and readbacks. Counts across the different tables must not be added because they reuse input files.
+
+| Category | Cases | Input | 0.5.1 | 0.6.0 | Cheaper | Costlier |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| code | 1,883 | 2,796,476 | 2,591,946 | 2,581,102 | 116 | 21 |
+| config | 785 | 369,483 | 318,546 | 317,405 | 22 | 5 |
+| docs | 853 | 992,110 | 930,563 | 929,155 | 37 | 15 |
+| tree | 32 | 281,769 | 206,164 | 205,495 | 6 | 3 |
+| search | 418 | 1,442,618 | 1,261,726 | 1,193,673 | 212 | 13 |
+| all | 3,971 | 5,882,456 | 5,308,945 | 5,226,830 | 393 | 57 |
+
+Of 3,971 ordinary replies, 3,521 tied. Both versions declined the same 97 other inputs. Repeated paths in search results accounted for 68,053 of the 82,115-token improvement. The capped run at 400 went from 1,058,457 to 1,061,938 reply tokens with 1,981 partial previews in the new release, down from 1,984. The first reply can grow when a more complete representation fits.
+
+### Real searches and nested JSON Lines
+
+| Command style | Cases | Input | 0.5.1 | 0.6.0 | Cheaper | Costlier |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| rg · line numbers | 402 | 1,359,780 | 1,161,258 | 1,108,874 | 183 | 6 |
+| rg · columns | 402 | 1,486,100 | 1,281,781 | 1,231,788 | 178 | 10 |
+| rg · ANSI | 402 | 4,055,034 | 3,537,719 | 3,407,254 | 208 | 5 |
+| rg · headings | 402 | 920,918 | 899,551 | 894,464 | 44 | 6 |
+| git grep | 402 | 1,480,787 | 1,225,561 | 1,164,529 | 187 | 10 |
+| git grep · ANSI | 402 | 3,943,051 | 3,451,885 | 3,257,828 | 215 | 1 |
+| rg · JSON Lines | 398 | 4,271,126 | 3,845,101 | 2,801,602 | 283 | 0 |
+
+When human-readable matches are enough, native `rg --heading` frequently beats filtering a flat list. It changes what is printed. The JSON run keeps nested data, byte offsets and timing fields. Its 398 streams had 62,887 rows. In 213 streams a template shared repeated structure. The independent decoder checked 40,292 templated rows along with unmodified records. No paired JSON stream got longer.
+
+Git 2.56.0 and ripgrep 15.2.0 were used. Fresh Git repositories at all 32 revisions reproduced the ordinary, capped, search and remainder totals exactly. A second JSON run saved 1,043,490 tokens against the first run's 1,043,499. Real search timings are part of the JSON, so input byte counts vary.
+
+## Navigate from an edit to its enclosing code
+
+The first nonblank added line from each modified Python hunk yielded 3,845 points in six projects. The standard library parser could not index 16. Input checks excluded 211. At 590 points outside a definition, the CLI returned the exact requested line. The remaining **3,028** locations in 752 file versions had enclosing functions or classes. Every returned definition matched the independent AST range and original text, including decorators. Both approaches start with a saved file and pay for the command and reply.
+
+| Task | Tokens | Complete definitions |
+|---|---:|---:|
+| Read the whole file each time | 31,605,522 | 3,028 |
+| Outline then the matching line range on every call | 4,162,275 | 3,028 |
+| One outline per file version, then the matching ranges | 2,245,776 | 3,028 |
+| Known range, no lookup charged | 1,683,937 | 3,028 |
+| `--at LINE` | 1,774,477 | 3,028 |
+| Twenty lines on either side | 1,036,903 | 1,460 |
+| `--at LINE -b 400` | 838,464 | 2,074 |
+| Above plus the missing ranges for 954 previews | 1,818,440 | 3,028 |
+| Above plus a fresh full selection for 954 previews | 2,179,490 | 3,028 |
+
+The line selector saved **57.37%** against looking up a fresh outline each time. If an outline is already in context and the exact range is known, the range is cheaper. In three cases a complete selection cost at least as much as the entire file. When both sides reuse definitions already returned in full, the totals become 828,529 with `--at` and 1,338,494 with one outline per file version plus ranges. This experiment measures Python. Other language parsers have different boundaries.
+
+## Failure reports
+
+### Rust compiler reports
+
+Both releases received 2,109 archived `.stderr` reports at the same 18 revisions. Five other reports lacked a recognized heading. A child process replays each report with exit 17. The raw input totals 1,711,345 tokens. The scorer compares original line numbers and text for **44,022** error headings, locations and help messages, plus **304** pairs of proposed edits and insertion markers. Complete means every scored heading, location and help line in that report was recoverable from the displayed answers. Suggested edits are scored separately.
+
+The capped strategies start with `exactfold run --issues -b 400 -- …`. Whenever the reply is marked `preview`, the fixed policy makes a second request. No policy looks ahead at the correct answers. The last two rows use a single uncapped diagnostic call. All totals include the commands and replies.
+
+| Strategy | Retries | Rows | Edits | Complete | Repeated rows | Tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.5.1 · first | 0 | 25,190 | 50 | 1,450 | 0 | 611,026 |
+| 0.6.0 · first | 0 | 25,694 | 53 | 1,541 | 0 | 606,100 |
+| 0.5.1 · retry with `--issues -C 0` | 776 | 44,022 | 300 | 2,109 | 17,000 | 1,393,984 |
+| 0.6.0 · retry with `--issues -C 0` | 595 | 44,022 | 304 | 2,109 | 13,307 | 1,304,118 |
+| 0.6.0 · full log on preview | 595 | 44,022 | 304 | 2,109 | 13,369 | 1,851,981 |
+| 0.6.0 · supplement capped at 400 | 595 | 33,149 | 149 | 1,801 | 0 | 807,154 |
+| 0.6.0 · supplement | 595 | 44,022 | 304 | 2,109 | 0 | 986,874 |
+| 0.6.0 · `-C 0` on both reads | 587 | 44,022 | 304 | 2,109 | 0 | 956,526 |
+| 0.5.1 · uncapped `-C 0` | 0 | 44,019 | 300 | 2,106 | 0 | 1,049,572 |
+| 0.6.0 · uncapped `-C 0` | 0 | 44,022 | 304 | 2,109 | 0 | 1,049,952 |
+
+The 0.6.0 supplement at 400 cost **986,874** tokens against **1,393,984** for the 0.5.1 diagnostic retry. The new response can refer to an identical line already present in the same reply. At 400, 37,623 of the 44,022 scored rows were available literally and 6,399 relied on a verified local reference. Using `-C 0` on **both** requests reduced the total to 956,526. A second cap left 312 further previews and 10,873 scored lines unread.
+
+For this corpus, try `exactfold run --issues -C 0 -b 400 -- cargo check` and, on a preview, `exactfold get ID --issues -C 0 --after-preview 400`. This recovers recognized evidence. It does not reconstruct the full log. Use `get ID` to verify unrecognized failures, context or complete compiler output.
+
+### Failing commands
+
+One capture produced 42 failing command and test logs with 260 declared literal details. Both binaries saw the same capture. Scores below count visible details out of 260, before follow-up. Token totals include the wrapper command. The last column charges a full read when a log is missing a checked detail, an optimistic policy that assumes someone can detect misses.
+
+| Run mode | At 80 | At 160 | At 240 | At 400 | Cost at 400 | With full reads on misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.5.1 · `plain` | 154 | 247 | 260 | 260 | 15,083 | 15,083 |
+| 0.6.0 · `plain` | 172 | 249 | 260 | 260 | 15,164 | 15,164 |
+| 0.5.1 · `--issues` | 154 | 247 | 260 | 260 | 11,635 | 11,635 |
+| 0.6.0 · `--issues` | 172 | 249 | 260 | 260 | 11,617 | 11,617 |
+| 0.5.1 · `--issues -C 0` | 154 | 245 | 258 | 258 | 9,843 | 11,171 |
+| 0.6.0 · `--issues -C 0` | 172 | 249 | 260 | 260 | 9,721 | 9,721 |
+
+These generated failures can vary with paths and tool versions. In a separate stress check, 315 distinct diagnostic inputs were replayed at every integer cap from 80 through 400. In 79,757 of 101,115 runs the initial reply contained every tracked detail. The follow-up rule used a supplement for every preview, then a full read in 321 cases where evidence could not be determined. All 1,027,521 tracked occurrences were then visible. The set includes repetitive fixtures and is a correctness exercise. A larger cap can change which lines are chosen. Never treat a preview as exhaustive.
+
+## Launch time
+
+Paired Linux x86-64 runs with the static musl builds. Values are **microseconds** per fresh process. For each of 4,369 inputs, the harness timed 13 calls per binary with alternating order, in addition to untimed verification. This makes 113,594 timed processes per mode. The table summarizes the median for each input. A negative change in the sum of those medians indicates less time. Results include data transfer, processing and snapshot work on this host. They do not measure model latency.
+
+| Mode · input | Cases | Old p50 | New p50 | Old p95 | New p95 | Total time change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ordinary · all | 4,369 | 2,185 | 2,141 | 7,530 | 7,542 | -1.43% |
+| ordinary · code | 1,883 | 2,032 | 1,983 | 5,954 | 5,758 | -2.29% |
+| ordinary · config | 785 | 1,492 | 1,450 | 3,971 | 3,788 | -2.31% |
+| ordinary · docs | 853 | 2,692 | 2,658 | 5,491 | 5,501 | +0.19% |
+| ordinary · jsonl | 398 | 4,986 | 5,109 | 17,691 | 16,822 | -2.25% |
+| ordinary · search | 418 | 4,277 | 4,254 | 7,946 | 8,313 | +0.98% |
+| ordinary · tree | 32 | 3,760 | 3,783 | 17,348 | 15,243 | -4.46% |
+| 400 · all | 4,369 | 3,395 | 3,484 | 8,245 | 8,745 | +3.25% |
+| 400 · code | 1,883 | 3,213 | 3,278 | 6,715 | 7,022 | +2.11% |
+| 400 · config | 785 | 1,775 | 1,733 | 5,752 | 5,803 | -0.24% |
+| 400 · docs | 853 | 3,441 | 3,581 | 7,354 | 7,444 | +2.23% |
+| 400 · jsonl | 398 | 6,112 | 6,554 | 15,655 | 17,463 | +7.39% |
+| 400 · search | 418 | 5,989 | 6,426 | 8,992 | 9,649 | +5.63% |
+| 400 · tree | 32 | 3,914 | 3,927 | 11,695 | 11,640 | +2.73% |
+
+Two checks put the differences in perspective. A 400-token comparison of two byte-identical 0.6.0 builds differed by 0.85% in the sum of input medians. Reversing the binary arguments in another 400-token run gave a 4.98% increase for the new version, with medians of 3,314 and 3,468 microseconds. The additional runs also used 113,594 timed calls each. Order was alternated within every pair. No other benchmark ran during these measurements, but the desktop remained in use. The ordinary difference is small. A capped read consistently took longer in this test.
+
+## Release checks
+
+- The native release suite passed 259 tests. The build without optional grammars passed 238. The ARM64 suite under QEMU passed 72, with 177 additional cross-architecture comparisons of output and status.
+- The Python reference passed 94 tests. The parity harness checked 58 paired CLI calls. Independent `tiktoken` runs checked 49,942 samples and another 21,018,238 counter cases, including exact budget boundaries.
+- The dry-run cost sweep matched 39,321 first calls and 17,476 follow-ups over 4,369 public inputs. The offline calculator was checked across 1,572 browser states and 39,504 displayed figures.
+- A separate location check used edit lines and the beginning, midpoint and end of definitions in six Rust, Go, JavaScript and TypeScript projects. Independent parsers supplied 96,014 matching scopes. At 422 other positions the result was a single source line. A complete block can omit a redundant title to fit a cap. The report checks both its range and its text.
+- The bilingual comparison was tested in Chromium at nine widths from 320 to 1,330 pixels. It matched 90,674 figures across 5,868 states.
+- The optional MCP client verified 22 Python definitions by name and location. One other input was refused. Charging the tool schema once, the name workflow cost 5,798 tokens on each release. Known line ranges via `sed` cost 4,730. A server schema can outweigh savings on small reads.
+- A clean build in new source and target directories produced byte-identical [executables](BUILD.md#static-release-builds) on both architectures.
+
+---
+
+## Earlier measurements for ExactFold 0.5.1
 
 [Offline comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-benchmarks.html) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.5.1/measurements-0.5.1.json) · [Reproduce the public checks](benchmarks/README.md) · [Build guide](BUILD.md)
 
@@ -6,7 +168,7 @@ Download the HTML file and open it locally to vary the budget and the cost of fo
 
 ## Where the savings come from
 
-### Rust compiler reports
+### Rust compiler reports in 0.5.1
 
 **What changed since [0.5.0](https://github.com/AKULA4212/exactfold/blob/v0.5.0/BENCHMARKS.md).** Rust can print the compiler’s advice many lines after an error. When a report has the corresponding compiler layout, ExactFold now prioritizes secondary locations, `help:` messages, and the first proposed source line with its insertion marker. A note or blank lines before the first location no longer break that association.
 

@@ -8,7 +8,7 @@
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
-    <title>ExactFold · 0.5.1</title>
+    <title>ExactFold · 0.6.0</title>
     <style>
       :root {
         color-scheme: light;
@@ -274,6 +274,7 @@
         font-size: 14px;
       }
       #command {
+        white-space: pre-wrap;
         padding: 12px 14px;
         background: #edf5f1;
         color: #084737;
@@ -478,6 +479,27 @@
           white-space: normal;
         }
       }
+      #command span {
+        display: inline-block;
+        vertical-align: bottom;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      #readBox, #settings select {
+        min-width: 0;
+        max-width: 100%;
+      }
+      #sections {
+        flex-wrap: wrap;
+      }
+      .meterrow span, #note, #detail, #caption, .stat span {
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 840px) {
+        #readBox {
+          flex: 1 1 245px;
+        }
+      }
       @media print {
         body {
           background: white;
@@ -512,11 +534,11 @@
               stroke-linecap="round"
               stroke-linejoin="round"
             /></svg
-          >ExactFold <span class="version">0.5.1</span>
+          >ExactFold <span class="version">0.6.0</span>
         </div>
-        <button type="button" id="language">Русский</button>
+        <button type="button" id="language" lang="ru">Русский</button>
       </header>
-      <nav class="buttons" id="sections"></nav>
+      <nav class="buttons" id="sections" aria-label="Sections"></nav>
       <h1 id="heading"></h1>
       <p id="lead"></p>
       <noscript
@@ -532,14 +554,6 @@
           ><span id="policy"></span
           ><select id="read"></select
         ></label>
-        <label id="corpusBox" hidden
-          ><span id="corpusTitle"></span
-          ><select id="corpus"></select
-        ></label>
-        <label id="compilerBox" hidden
-          ><span id="compilerTitle"></span
-          ><select id="compilerPolicy"></select
-        ></label>
         <label id="rateBox" hidden
           ><span class="flex"
             ><span id="rateTitle"></span><output id="rateValue" for="rate"></output></span
@@ -551,11 +565,11 @@
         <div class="area">
           <div class="flex">
             <h2 id="chartTitle"></h2>
-            <small>o200k_base</small>
+            <small id="unit">o200k_base</small>
           </div>
           <div id="bars"></div>
           <p id="note"></p>
-          <code id="command"></code>
+          <code id="command" dir="ltr"></code>
         </div>
         <div class="table"><table id="table"></table></div>
       </article>
@@ -568,7 +582,7 @@
         <span id="limits"></span
         ><a
           id="link"
-          href="https://github.com/AKULA4212/exactfold/blob/v0.5.1/benchmarks/README.md"
+          href="https://github.com/AKULA4212/exactfold/blob/v0.6.0/benchmarks/README.md"
           rel="noreferrer"
         ></a>
       </footer>
@@ -583,9 +597,6 @@
       let ru =
         location.hash === '#ru' ||
         (location.hash !== '#en' && navigator.language.toLowerCase().startsWith('ru'));
-      let section = 0,
-        policy = 'first';
-      const choices = ['400', 'ordinary', null, '400'];
       const t = (left, right) => (ru ? right : left);
       const fmt = (n, d = 0) =>
         Number(n).toLocaleString(ru ? 'ru-RU' : 'en-US', {
@@ -659,474 +670,398 @@
           });
         }
       }
-      function failures() {
-        const cap = choices[0];
-        const series = db.diagnostics.runs.map((run) => {
-          const row = run.budgets[cap],
-            sum = {};
-          for (const k of Object.keys(row.commands))
-            sum[k] = row.commands[k] + row.additional[k];
-          return [run.version + (run.flags.length ? ' --issues' : ''), sum];
-        });
-        const before = series[0][1],
-          after = series[2][1];
-        text(
-          'heading',
-          t('Which failure details stay visible?', 'Какие детали сбоя остались видны?'),
-        );
-        text(
-          'lead',
-          t(
-            '42 logs from deliberately failing commands. Check the effect of a per-log limit and the price of reopening originals.',
-            '42 журнала команд с намеренно вызванными сбоями. Посмотрите, как лимит на один журнал и повторное чтение меняют итог.',
-          ),
-        );
-        stats(
-          before[policy],
-          after[policy],
-          t('Change with --issues vs 0.4.1', 'С --issues относительно 0.4.1'),
-          [
-            [
-              after.visible + ' / ' + after.facts,
-              t('Details visible on first read', 'Деталей при первом чтении'),
-            ],
-            [
-              after.complete + ' / ' + after.cases,
-              t('Logs with every checked detail', 'Журналов со всеми проверяемыми деталями'),
-            ],
-          ],
-        );
-        chart(series.map(([label, d], i) => [label, d[policy], ['', 'mid', 'last'][i]]));
-        text(
-          'note',
-          policy === 'first'
-            ? t(
-                'Includes the command prefix and the reply, including status and recovery instructions.',
-                'Учтены текст вызова, ответ, код завершения и команда для чтения оригинала.',
-              )
-            : policy === 'after_miss'
-              ? t(
-                  'Charges one full read for each log missing a known detail. This is possible to score because the expected details were written down in advance.',
-                  'Включено одно полное чтение за каждый журнал с пропуском. Такой расчёт возможен, поскольку проверяемые детали известны заранее.',
-                )
-              : t(
-                  'Reopening every excerpt can cost more than reading all the logs directly.',
-                  'Если открывать оригинал после каждой выборки, расход может превысить прямое чтение журналов.',
-                ),
-        );
-        text(
-          'command',
-          'exactfold run --issues' +
-            (cap === 'unlimited' ? '' : ' -b ' + cap) +
-            ' -- cargo test',
-        );
-        table(
-          [
-            t('Mode', 'Режим'),
-            t('Reply', 'Ответ'),
-            t('Command prefix', 'Вызов'),
-            t('Readback', 'Дочитывание'),
-            t('Details', 'Детали'),
-            t('Complete checks', 'Все детали'),
-            t('Total', 'Итого'),
-          ],
-          series.map(([label, d]) => [
-            label,
-            fmt(d.shown),
-            fmt(d.command_prefix),
-            fmt(d[policy] - d.first),
-            d.visible + '/' + d.facts,
-            d.complete + '/' + d.cases,
-            fmt(d[policy]),
-          ]),
-        );
-        text(
-          'caption',
-          t('The input logs contained ', 'В исходных журналах ') +
-            fmt(after.source) +
-            t(
-              ' tokens. Details and complete checks always describe the first reply.',
-              ' токенов. Число найденных деталей относится к первому ответу.',
-            ),
-        );
-        text(
-          'detail',
-          t(
-            '30 development logs and 12 additional cases. The benchmark captured real tool output once, then replayed the same bytes with exit 17. It checked literal names, locations and values, and retrieved every log byte for byte. The verification reads are excluded from the first price. Additional synthetic logs are excluded here.',
-            '30 журналов для разработки и 12 дополнительных случаев. Стенд записал реальный вывод программ и воспроизвёл одинаковые байты с кодом выхода 17. Он искал заранее заданные имена, места и значения и побайтно сверял восстановленные журналы. Проверочные чтения исключены из первой цены. Отдельные искусственные журналы здесь не учтены.',
-          ),
-        );
+      const old = db.previous;
+      const next = db.release;
+      const state = {
+        mix: ['400', 'rest'],
+        rust: ['400', 'remainder'],
+        code: [null, 'once'],
+        search: [null, 'jsonl'],
+        failures: ['240', 'compact'],
+        speed: ['ordinary', 'all'],
+      };
+      let section = 'mix';
+      const signed = (n) => (n > 0 ? '+' : '') + fmt(n);
+      const fraction = (a, b) => fmt(a) + ' / ' + fmt(b);
+      const baseLabel = () => t('Original text', 'Исходный текст');
+      const oldLabel = () => t('vs ' + old, 'относительно ' + old);
+      const price = () => t('Total', 'Всего');
+
+      function describe(title, lead, note, command, caption, method) {
+        text('heading', title);
+        text('lead', lead);
+        text('note', note);
+        const example = $('command');
+        example.replaceChildren();
+        for (const word of command.split(/(\s+)/)) {
+          if (/^\s+$/.test(word)) example.append(word);
+          else if (word) add(example, 'span', word);
+        }
+        text('caption', caption);
+        text('detail', method);
       }
-      function mixed() {
-        const cap = choices[1],
-          rate = Number($('rate').value) / 100;
-        text('rateValue', fmt(rate * 100) + '%');
-        const rows = [db.previous, db.release].map((v) => {
-          const d = db.mixed[v][cap].total;
-          return [v, d, d.shown + d.pipe + rate * d.full_get];
-        });
-        const [, newer, total] = rows[1],
-          source = newer.source;
-        text('heading', t('What do repeat reads cost?', 'Сколько стоят повторные чтения?'));
-        text(
-          'lead',
-          t(
-            '6,212 mixed tool outputs in session order. The slider sets the share of changed replies followed by a full read of the original.',
-            '6 212 разных результатов инструментов в порядке сеансов. Ползунок задаёт долю изменённых ответов, после которых открывают весь оригинал.',
-          ),
-        );
-        stats(
-          source,
-          total,
-          t('0.5.1 vs direct reading', '0.5.1 относительно прямого чтения'),
-          [
-            [fmt(newer.previews), t('Partial previews in 0.5.1', 'Неполных обзоров в 0.5.1')],
-            [
-              fmt((100 * (source - newer.shown - newer.pipe)) / newer.full_get, 1) + '%',
-              t('Break-even full read rate', 'Доля чтений, при которой выгода исчезает'),
-            ],
-          ],
-        );
-        chart([
-          [t('Direct', 'Напрямую'), source],
-          ...rows.map(([v, , cost], i) => [v, cost, i ? 'last' : 'mid']),
+
+      function mixed(cap, policy) {
+        const percent = Number($('rate').value);
+        const rate = fmt(percent) + '%';
+        text('rateValue', rate);
+        const a = db.mixed[old][cap].total;
+        const b = db.mixed[next][cap].total;
+        const joined = db.remainder[cap]?.mixed.total;
+        const short = policy === 'five';
+        const base = (row) => short ? row.five_lines : row.full_get;
+        const diff = (joined && policy === 'rest') ? joined.full - joined.remainder : 0;
+        const after = (row, adjustment = 0) => Math.round((base(row) - adjustment) * percent / 100);
+        const sum = (row, adjustment = 0) => row.shown + row.pipe + after(row, adjustment);
+        const chosen = sum(b, diff);
+        const change = chosen - sum(a);
+        stats(a.source, chosen, t('vs original text', 'относительно оригинала'), [
+          [signed(change), t('tokens vs ', 'токенов по сравнению с ') + old, change > 0 ? 'bad' : ''],
+          [fmt(b.previews), t('partial previews', 'неполных обзоров')],
         ]);
-        text(
-          'note',
-          cap === 'ordinary'
-            ? t(
-                'Ordinary filtering can refer to earlier lines. There is no token ceiling.',
-                'Обычный режим может ссылаться на ранее показанные строки. Лимит вывода не задан.',
-              )
-            : t(
-                'A preview can omit useful lines. A smaller output alone cannot establish that the task was solved.',
-                'В обзоре могут отсутствовать важные строки. Один только размер ответа не показывает, решена ли задача.',
-              ),
-        );
-        text(
-          'command',
-          cap === 'ordinary' ? 'exactfold report.log' : 'exactfold -b ' + cap + ' report.log',
-        );
-        table(
-          [
-            t('Version', 'Версия'),
-            t('Reply', 'Ответ'),
-            t('Pipe cost', 'Вызов'),
-            t('Full reads', 'Дочитывание'),
-            t('Previews', 'Обзоры'),
-            t('Total', 'Итого'),
-          ],
-          rows.map(([v, d, cost]) => [
-            v,
-            fmt(d.shown),
-            fmt(d.pipe),
-            fmt(d.full_get * rate),
-            fmt(d.previews),
-            fmt(cost),
-          ]),
-        );
-        text(
-          'caption',
-          t(
-            'Estimated read cost includes the full text and its get command. Totals are rounded to the nearest token.',
-            'Цена дочитывания включает весь текст и команду get. Итоги округлены до целого токена.',
-          ),
-        );
-        text(
-          'detail',
-          t(
-            'Only aggregates are published. The first 3,631 outputs were used during development. The later 2,581 were checked separately. Totals include one pipe suffix per output. The slider applies the same probability to every changed result, including complete transformations.',
-            'Опубликованы только суммарные данные. Для разработки использованы первые 3 631 результата, следующие 2 581 проверены отдельно. Учтена одна добавка к команде на каждый результат. Ползунок задаёт одинаковую вероятность для всех изменённых ответов, включая полные представления.',
-          ),
-        );
-      }
-      function blocks() {
-        const data = db.blocks,
-          total = data.total;
-        text(
-          'heading',
-          t('One request for several locations', 'Один запрос на несколько участков'),
-        );
-        text(
-          'lead',
-          t(
-            '710 code-reading tasks in six projects. Each request covers a function definition and calls to the same name in one saved Python file.',
-            '710 задач чтения кода в шести проектах. Запрос охватывает определение функции и места вызова по имени в одном сохранённом файле Python.',
-          ),
-        );
-        stats(
-          total.cheaper_old,
-          total.combined,
-          t('Change vs cheaper old method', 'К более дешёвому из прежних способов'),
-          [
-            [fmt(total.blocks), t('Verified line blocks', 'Проверенных участков')],
-            [
-              fmt(total.less) + ' / ' + fmt(total.tasks),
-              t('Tasks that cost less', 'Задач с меньшим расходом'),
-            ],
-          ],
-        );
-        chart([
-          [t('Separate reads', 'По отдельности'), total.separate],
-          [t('Best of two per task', 'Лучший для задачи'), total.cheaper_old, 'mid'],
-          [t('One request', 'Одним запросом'), total.combined, 'last'],
-        ]);
-        text('command', 'exactfold get ID 12,40:48,92');
-        text(
-          'note',
-          t(
-            'All costs include commands and replies. The new mode tied on ',
-            'Учтены тексты команд и ответов. Расход совпал в ',
-          ) +
-            fmt(total.ties) +
-            t(' tasks and cost more on ', ' случаях и вырос в ') +
-            fmt(total.more) +
-            '.',
-        );
-        table(
-          [
-            t('Project', 'Проект'),
-            t('Tasks', 'Задачи'),
-            t('Old minimum', 'Минимум 0.4.1'),
-            t('One request', 'Один запрос'),
-            t('Fewer tokens', 'Экономия'),
-          ],
-          data.projects.map((r) => [
-            r.repository.split('/')[1],
-            fmt(r.counts.tasks),
-            fmt(r.counts.cheaper_old),
-            fmt(r.counts.combined),
-            fmt(r.counts.saved),
-          ]),
-        );
-        text(
-          'caption',
-          t(
-            'Both versions start with a saved snapshot. Every returned byte and line label was checked.',
-            'Обе версии начинают с сохранённого снимка. Проверены все возвращённые байты и номера строк.',
-          ),
-        );
-        text(
-          'detail',
-          t(
-            'The Python syntax tree supplied candidate locations. Overlaps were merged. For each task the baseline paid the lower cost of separate ranges or a single enclosing range. This comparison excludes other approaches such as a literal query. Seven files rejected by input checks were excluded from both versions.',
-            'Места для чтения определены по синтаксическому дереву Python. Пересечения объединены. Для каждой задачи взят меньший расход из двух вариантов прежней версии — по отдельным участкам или по всему промежутку. Другие способы, включая поиск по подстроке, не сравнивались. Обе версии пропустили семь файлов после проверки входных данных.',
-          ),
-        );
-      }
-      function compiler() {
-        const cap = choices[3];
-        const mode = $('compilerPolicy').value;
-        const dataset = $('corpus').value;
-        const records = db.compiler[dataset].totals;
-        const before = records[cap + '-old_issues'];
-        const after = records[cap + '-issues'];
-        const focused = records[cap + '-issues_c0'];
-        const rows = [
-          ['0.5.0 --issues', before],
-          ['0.5.1 --issues', after],
-          ['0.5.1 --issues -C 0', focused],
+        const source = baseLabel();
+        const bars = [[source, a.source], [old, sum(a), 'mid']];
+        if (diff) bars.push([next + t(' · full', ' · целиком'), sum(b), 'mid']);
+        bars.push([next + (diff ? t(' · remainder', ' · остаток') : ''), chosen, 'last']);
+        chart(bars);
+        const row = (name, data, adjust = 0) => [
+          name, fmt(data.shown), fmt(data.pipe), fmt(after(data, adjust)), fmt(sum(data, adjust)),
         ];
-        const frac = (x, y) => fmt(x) + ' / ' + fmt(y);
-        text(
-          'heading',
-          t('Did the compiler’s advice survive?', 'Сохранились ли подсказки компилятора?'),
-        );
-        const leads = {
-          projects: t(
-            ' saved reports across ten projects. These examples informed the change.',
-            ' отчёта из десяти проектов. На них настроили отбор подсказок.',
-          ),
-          clippy: t(
-            ' Rust Clippy reports. These revealed a case where help is given without a file location.',
-            ' отчёт Rust Clippy. В этом наборе обнаружились подсказки без адреса файла.',
-          ),
-          fresh: t(
-            ' additional reports from five projects. These were tested after the change was finalized.',
-            ' дополнительных отчётов из пяти проектов. На них проверили уже готовую доработку.',
-          ),
-        };
-        text('lead', fmt(after.cases) + leads[dataset]);
-        stats(
-          before[mode],
-          after[mode],
-          t(
-            '0.5.1 vs 0.5.0, same context',
-            '0.5.1 и 0.5.0 с одинаковым числом соседних строк',
-          ),
-          [
-            [
-              frac(after.help_seen, after.help),
-              t('Help lines visible in 0.5.1', 'Видимых строк help в 0.5.1'),
-            ],
-            [
-              frac(after.all_with_help, after.cases),
-              t(
-                'Reports with every checked error, location and hint',
-                'Отчётов со всеми проверяемыми ошибками, адресами и советами',
-              ),
-            ],
-          ],
-        );
-        chart(rows.map(([label, d], i) => [label, d[mode], ['', 'mid', 'last'][i]]));
-        text(
-          'note',
-          mode === 'first'
-            ? t(
-                'Longer excerpts can retain a fix that would otherwise require another read. Try charging the full read on a missing clue.',
-                'В более длинном ответе может поместиться совет по исправлению. Попробуйте учесть полное чтение при пропуске.',
-              )
-            : t(
-                'The benchmark knows the complete report. A person or agent might not know when to request a missing line.',
-                'Стенд знает, какие строки пропущены. Человек или агент не всегда может это заметить.',
-              ),
-        );
-        text(
-          'command',
-          'exactfold run --issues -C 0' +
-            (cap === 'unlimited' ? '' : ' -b ' + cap) +
-            ' -- cargo check',
-        );
+        const entries = [row(old, a)];
+        if (diff) entries.push(row(next + t(' · full', ' · целиком'), b));
+        entries.push(row(next + (diff ? t(' · remainder', ' · остаток') : ''), b, diff));
         table(
-          [
-            t('Mode', 'Режим'),
-            t('Errors', 'Ошибки'),
-            t('Locations', 'Адреса'),
-            t('Help lines', 'Подсказки'),
-            t('First read', 'Сразу'),
-            t('Readback', 'Дочитывание'),
-            t('Total', 'Итого'),
-          ],
-          rows.map(([label, d]) => [
-            label,
-            frac(d.errors_seen, d.errors),
-            frac(d.locations_seen, d.locations),
-            frac(d.help_seen, d.help),
-            fmt(d.first),
-            fmt(d[mode] - d.first),
-            fmt(d[mode]),
+          [t('Version', 'Версия'), t('Replies', 'Ответы'), t('Pipes', 'Команды'),
+            t('Readbacks', 'Дочитывание'), price()],
+          entries,
+        );
+        const cmd = cap === 'ordinary'
+          ? 'exactfold --independent build.log'
+          : 'exactfold -b ' + cap + ' build.log' +
+            (percent === 0 ? '' : diff ? '\nexactfold get ID --after-preview ' + cap :
+             short ? '\nexactfold get ID 20:24' : '\nexactfold get ID');
+        const guide = diff
+          ? t('Reading the rest won on ', 'Дочитывание остатка выгоднее в ') +
+            fmt(joined.smaller) + t(' of ', ' из ') + fmt(joined.eligible) + t(' eligible previews. Keep the first answer.',
+              ' подходящих обзоров. Сохраните первый ответ.')
+          : short
+            ? t('The model asks for up to five lines near the middle of each reopened result.',
+                'В расчёте повторный запрос возвращает до пяти строк из середины результата.')
+            : t('A full read charges the original plus the get command.',
+                'Полное чтение включает исходный текст и команду get.');
+        describe(
+          t('When is a shorter reply worth it?', 'Когда выгоден короткий ответ?'),
+          fmt(a.calls) + t(' tool outputs in session order. Adjust how often you need more text.',
+              ' результатов команд в порядке сеансов. Выберите, как часто требуется продолжение.'),
+          guide,
+          cmd,
+          rate + t(' of changed replies get a second read. If you already need the entire output, read it directly.',
+            ' изменённых ответов читаются повторно. Если заранее нужен весь текст, откройте его сразу.'),
+          t('Both releases processed the same private sample. The estimate charges every pipe and a proportional share of second requests and answers. It uses full reads when a remainder is unavailable. The slider is a modeling assumption.',
+            'Обе версии обработали одну локальную выборку. Учтены все команды фильтрации и выбранная доля повторных запросов вместе с ответами. Если остаток недоступен, учитывается полное чтение. Ползунок задаёт условную частоту.'),
+        );
+      }
+
+      function compiler(cap, policy) {
+        const first = policy === 'first';
+        const legacy = ['remainder', 'second_cap'].includes(policy) ? 'diagnostics' : policy;
+        const get = (version, mode) => db.compiler[version].measures[cap + '/' + mode];
+        const a = get(old, legacy);
+        const b = get(next, policy);
+        const z = get(next + ' -C 0', policy);
+        const older = old + (legacy !== policy ? t(' · retry', ' · повтор') : '');
+        stats(a.cost, z.cost, t('with -C 0 vs ', 'с -C 0 относительно ') + old, [
+          [fraction(z.kept, z.known), t('tracked lines', 'проверенных строк')],
+          [fraction(z.retained, z.fixes), t('suggested edits', 'предложенных правок')],
+        ]);
+        const items = [[older, a], [next, b], [next + ' · -C 0', z]];
+        chart([[baseLabel(), a.source], ...items.map(([name, r], i) => [name, r.cost, i === 2 ? 'last' : 'mid'])]);
+        table(
+          [t('Run', 'Запуск'), t('Retries', 'Дочитываний'), t('Lines', 'Строки'),
+            t('Edits', 'Правки'), t('Complete', 'Полных'), price()],
+          items.map(([name, r]) => [name, ...[r.retries, r.kept, r.retained, r.complete, r.cost].map((v) => fmt(v))]),
+        );
+        const args = {
+          remainder: ' --issues -C 0 --after-preview ' + cap,
+          second_cap: ' --issues -C 0 --after-preview ' + cap + ' -b ' + cap,
+          full: '',
+          diagnostics: ' --issues -C 0',
+        };
+        const how = 'exactfold run --issues -C 0 -b ' + cap + ' -- cargo check' +
+          (first ? '' : '\nexactfold get ID' + args[policy]);
+        const missing = z.known - z.kept;
+        describe(
+          t('Can you still see the fix?', 'Видна ли предложенная правка?'),
+          fmt(z.n) + t(' archived Rust compiler reports. Only a preview triggers a retry.',
+            ' отчётов компилятора Rust. Дочитываем только после пометки preview.'),
+          missing ? fmt(missing) + t(' tracked lines still missing. Use get ID to verify the log.',
+              ' проверяемых строк всё ещё пропущено. Сверьте лог через get ID.') :
+            t('All tracked lines are present across both replies. Other log context may be missing.',
+              'Два ответа вместе содержат все проверяемые строки. Часть окружения могла не попасть в выборку.'),
+          how,
+          (legacy !== policy ? t('The older release retries with --issues -C 0. ',
+              'Старая версия повторно читает диагностику через --issues -C 0. ') : '') +
+            t('A full log supplies more context than the measured evidence.',
+              'Полный журнал содержит больше контекста, чем набор проверяемых деталей.'),
+          t('The scorer checks exact error, location and help lines, including verified references to identical lines in the same response. Proposed edits are checked in pairs. Complete counts reports with all tracked lines. Commands are included.',
+            'Проверяем строки ошибок, адреса и подсказки, включая ссылки на идентичные строки в том же ответе. Правки проверяются парами. Полным считается отчёт со всеми отмеченными строками. Команды включены.'),
+        );
+      }
+
+      function code(_, policy) {
+        const d = db.coordinates.totals;
+        const reuse = policy === 'reuse';
+        const base = {repeat: d.two_calls, once: d.outline_once_plus_ranges, reuse: d.reuse_outline_plus_ranges}[policy];
+        const known = reuse ? d.reuse_ranges : d.oracle;
+        const direct = reuse ? d.reuse_at : d.at;
+        const restored = reuse ? d.reuse_capped : d.capped_then_rest;
+        const n = reuse ? d.fresh : d.n;
+        const lookup = t('Outline + range', 'Обзор + диапазон');
+        const range = t('Known range', 'Известные строки');
+        const extra = t('Preview + rest', 'Обзор + остаток');
+        stats(base, direct, t('vs outline lookup', 'относительно поиска по оглавлению'), [
+          [fmt(n), t('full selections', 'полных фрагментов')],
+          [fmt(d.files), t('file versions', 'версий файлов')],
+        ]);
+        const items = [[lookup, base, n], [range, known, n], [extra, restored, n], ['--at', direct, n]];
+        chart(items.map(([name, value], i) => [name, value, i === 3 ? 'last' : i ? 'mid' : '']));
+        if (!reuse) {
+          items.push([t('20 lines on each side', 'По 20 соседних строк'), d.window, d.window_complete]);
+          items.push(['--at -b 400', d.capped, n - d.previews]);
+        }
+        table(
+          [t('Approach', 'Способ'), t('Complete definitions', 'Полных определений'), price()],
+          items.map(([name, cost, complete]) => [name, fraction(complete, n), fmt(cost)]),
+        );
+        describe(
+          t('A line number is often enough', 'Когда известен номер строки'),
+          t('Select the enclosing Python class or function. Change how often you need an outline.',
+            'Найдите функцию или класс Python, содержащие нужную строку. Выберите, что уже есть в контексте.'),
+          t('With both endpoints already known, ask for that range. A fixed window can cut off the definition.',
+            'Зная обе границы, запросите диапазон напрямую. В окно фиксированного размера может не поместиться всё определение.'),
+          'exactfold --at 58 src/runner.rs\nexactfold get ID --at 58:4 -b 400',
+          t('The second line illustrates a separate capped read. Use the ranges marked rest to finish a partial selection.',
+            'Вторая команда показывает отдельное чтение с лимитом. Чтобы дочитать фрагмент, запросите диапазоны после rest.'),
+          t('The standard Python AST supplied the expected ranges in six projects. Both sides start with a saved file. Reuse skips definitions already visible inside a previous selection. Outside a definition, 590 targets returned one line. The comparison excludes 211 refused and 16 unparsed points.',
+            'Границы в шести проектах получены из стандартного AST Python. С обеих сторон уже есть снимок. При повторном использовании пропускаем определения, попавшие в предыдущий ответ. Вне определений 590 запросов вернули по одной строке. Исключено 211 отказов и 16 позиций с ошибкой разбора.'),
+        );
+      }
+
+      function searches(_, policy) {
+        const data = db.public;
+        const configs = data.search.categories;
+        const row = policy === 'jsonl' ? data.jsonl.total :
+          policy === 'ordinary' ? data.ordinary.total : configs[policy];
+        const raw = baseLabel();
+        const offerHeading = ['plain', 'column', 'git', 'color', 'git_color'].includes(policy);
+        stats(row.shown_old, row.shown_new, oldLabel(), [
+          [fmt(row.wins), t('shorter replies', 'ответов короче')],
+          [fmt(row.losses), t('longer replies', 'ответов длиннее')],
+        ]);
+        const bars = [[raw, row.source], [old, row.shown_old, 'mid'], [next, row.shown_new, 'last']];
+        if (offerHeading) bars.push(['rg --heading', configs.heading.source]);
+        chart(bars);
+        const items = [[raw, row.source, 0], [old, row.shown_old, row.changes_old],
+          [next, row.shown_new, row.changes_new]];
+        table(
+          [t('Version', 'Версия'), t('Changed', 'Изменено'), t('Unchanged', 'Без изменений'), price()],
+          items.map(([name, cost, altered]) => [name, fmt(altered), fmt(row.n - altered), fmt(cost)]),
+        );
+        const cmd = {
+          ordinary: 'exactfold --independent build.log',
+          plain: 'rg --no-heading -n timeout src',
+          column: 'rg --no-heading --column timeout src',
+          heading: 'rg --heading -n timeout src',
+          color: 'rg --no-heading -n --color=always timeout src',
+          git: 'git grep -n timeout',
+          git_color: 'git grep -n --color=always timeout',
+          jsonl: 'rg --json timeout src',
+        };
+        describe(
+          t('Where repeated text matters', 'Когда текст повторяется'),
+          fmt(row.n) + t(' pairs from 32 fixed public project revisions. Counts include the entire reply.',
+              ' пар на закреплённых ревизиях 32 открытых проектов. Учтён весь текст ответа.'),
+          offerHeading
+            ? t('If a grouped list is enough, try native headings. Grouping changes the format and may omit fields.',
+                'Если достаточно группировки по файлам, попробуйте rg --heading. В таком формате часть полей может отсутствовать.')
+            : policy === 'jsonl'
+              ? t('Nested objects, offsets, row order and number spelling were checked. Elapsed-time fields vary on reruns.',
+                  'Проверены вложенные объекты, смещения, порядок строк и написание чисел. Время самого поиска меняется при повторе.')
+              : t('An unchanged response still costs the pipe command. Read known small inputs directly.',
+                  'Даже неизменённый ответ требует команды фильтрации. Небольшой текст лучше читать напрямую.'),
+          cmd[policy] + (policy === 'ordinary' ? '' : ' | exactfold --independent'),
+          t('Only reply tokens are compared here. Readbacks and command text are extra.',
+            'Здесь сравнивается только текст ответов. Команды и повторные чтения оплачиваются отдельно.'),
+          t('We compare the same bytes in both versions, without using prior outputs. Shorter and longer count comparisons against the older version. Changed and unchanged refer to the unfiltered input. Example commands use a single term.',
+            'Обе версии получают одни и те же байты без учёта предыдущих ответов. Длина сравнивается с предыдущей версией. Изменения в таблице отсчитываются от исходного текста. Для примеров взят один поисковый запрос.'),
+        );
+      }
+
+      function failures(cap, mode) {
+        const flags = {plain: '', issues: '--issues', compact: '--issues -C 0'}[mode];
+        const pick = (v) => db.diagnostics.runs.find(
+          (r) => r.version === v && r.flags.join(' ') === flags,
+        ).budgets[cap].both;
+        const a = pick(old);
+        const b = pick(next);
+        stats(a.first, b.first, oldLabel(), [
+          [fraction(b.visible, b.facts), t('visible details', 'видимых деталей')],
+          [fraction(b.complete, b.cases), t('complete logs', 'логов со всеми деталями')],
+        ]);
+        chart([[baseLabel(), b.source], [old, a.first, 'mid'], [next, b.first, 'last'],
+          [next + t(' + misses', ' + дочитывание'), b.after_miss, 'mid']]);
+        table(
+          [t('Version', 'Версия'), t('Details', 'Детали'), t('First', 'Первый ответ'),
+            t('Read on miss', 'Читать при пропуске'), t('Read every excerpt', 'Читать после каждой выборки')],
+          [[old, a], [next, b]].map(([name, r]) => [
+            name, fraction(r.visible, r.facts), fmt(r.first), fmt(r.after_miss), fmt(r.after_every_excerpt),
           ]),
         );
-        text(
-          'caption',
-          t('Originals alone cost ', 'Исходные отчёты содержат ') +
-            fmt(after.source) +
-            t(
-              ' tokens. The final row requests zero neighboring lines. Counts include the wrapper and returned text.',
-              ' токенов. В последней строке не запрошены соседние строки. Учтены текст вызова и ответ.',
-            ),
-        );
-        text(
-          'detail',
-          t(
-            'The script reads committed .stderr files without running project code. An error, location marked with --> or help line must match the entire original row at its own position. File names and line numbers can repeat. The two readback models add one complete retrieval per report missing a checked row. Every snapshot was verified byte for byte.',
-            'Скрипт читает файлы .stderr из Git без запуска кода проектов. Строку ошибки, адрес с меткой --> или подсказку help засчитывают при полном совпадении текста и номера строки. При пропуске модель добавляет одно полное чтение отчёта. Каждый сохранённый оригинал проверен побайтно.',
-          ),
+        describe(
+          t('Which clues survive a cap?', 'Какие детали помещаются в лимит?'),
+          t('42 failing commands, 260 preselected details. Try several limits with the same options on both versions.',
+            '42 сбоя и 260 заранее отмеченных деталей. Попробуйте разные лимиты с одинаковыми параметрами для обеих версий.'),
+          t('The last bar adds a full read when a detail is missing. In practice you may not know when to ask.',
+            'Последняя полоса учитывает полное чтение при пропуске. На практике пропуск можно не заметить.'),
+          ['exactfold run', flags, cap === 'unlimited' ? '' : '-b ' + cap, '-- cargo test'].filter(Boolean).join(' '),
+          t('A detail is visible only if its text appears in the first answer. A recovery ID is insufficient.',
+            'Деталь засчитывается, только если её текст есть в первом ответе. Одного ID недостаточно.'),
+          t('Controlled failures were captured once per pair and replayed with exit status 17. The last two columns include original retrieval commands and replies. The cases can vary with the installed toolchain.',
+            'Сбои воспроизведены с кодом выхода 17. Обе версии получили одинаковый вывод. В последних двух столбцах учтены команды и ответы при полном чтении. Результаты зависят от версий инструментов.'),
         );
       }
+
+      function speed(mode, policy) {
+        const block = db.latency[mode];
+        const row = policy === 'all' ? block.total : block.categories[policy];
+        const a = row.old;
+        const b = row.new;
+        const us = t(' µs', ' мкс');
+        text('chartTitle', t('Fresh process duration', 'Время запуска и обработки'));
+        text('unit', t('microseconds', 'микросекунды'));
+        stats(a.sum_us, b.sum_us, t('total time vs ', 'время относительно ') + old, [
+          [fmt(b.p50_us) + us, t('median', 'медиана')],
+          [fmt(b.p95_us) + us, t('95th percentile', '95-й процентиль')],
+        ]);
+        chart([[old + ' · p50', a.p50_us, 'mid'], [next + ' · p50', b.p50_us, 'last'],
+          [old + ' · p95', a.p95_us, 'mid'], [next + ' · p95', b.p95_us, 'last']]);
+        table(
+          [t('Version', 'Версия'), 'p50', 'p95', 'p99', t('Sum, s', 'Сумма, с')],
+          [[old, a], [next, b]].map(([name, r]) => [
+            name, fmt(r.p50_us), fmt(r.p95_us), fmt(r.p99_us), fmt(r.sum_us / 1e6, 2),
+          ]),
+        );
+        describe(
+          t('How long does each call take?', 'Сколько занимает вызов?'),
+          fmt(row.cases) + t(' inputs on Linux x86-64. A lower time is better.',
+            ' входов в Linux x86-64. Меньшее время лучше.'),
+          t('Each point is the median of ', 'Каждая точка — медиана из ') + fmt(block.rounds) +
+            t(' fresh launches per input and version.', ' запусков на один вход для каждой версии.'),
+          'python3 benchmarks/latency.py "$old" "$new" "$root" --manifest benchmarks/projects-0.6.json --with-jsonl --rounds ' +
+            block.rounds + (mode === 'ordinary' ? '' : ' -b ' + mode),
+          t('At 400 the new version also took longer in a second run with reversed arguments. Timings depend on the host.',
+            'При лимите 400 новая версия заняла больше времени и в повторном запуске с обратным порядком версий. Результат зависит от компьютера.'),
+          t('The harness alternates which release goes first and verifies each reply. The main figure compares the sums of per-input medians. p95 means 95% of the input medians were at or below that duration.',
+            'Порядок запуска версий чередуется, каждый ответ проверяется. Основная цифра сравнивает суммы медиан. Время p95 покрывает 95% медиан по входам.'),
+        );
+      }
+
       function render() {
-        [failures, mixed, blocks, compiler][section]();
+        text('chartTitle', t('Total text tokens', 'Итоговый расход токенов текста'));
+        text('unit', 'o200k_base');
+        const pages = {mix: mixed, rust: compiler, code, search: searches, failures, speed};
+        pages[section](...state[section]);
       }
+
+      function configure() {
+        const ordinary = t('Ordinary', 'Обычный');
+        const groups = {
+          all: t('All inputs', 'Все входы'),
+          code: t('Source code', 'Исходный код'),
+          config: t('Configuration', 'Конфигурация'),
+          docs: t('Documentation', 'Документация'),
+          tree: t('Lists of files', 'Списки файлов'),
+          search: t('Search hits', 'Результаты поиска'),
+          jsonl: 'rg --json',
+        };
+        const labels = {
+          mix: t('On a second read', 'При повторном чтении'),
+          rust: t('After a preview', 'После обзора'),
+          code: t('What is in context?', 'Что уже есть в контексте?'),
+          search: t('Type of output', 'Вид вывода'),
+          failures: t('Run options', 'Параметры запуска'),
+          speed: t('Type of input', 'Вид данных'),
+        };
+        const options = {
+          mix: [
+            ['rest', t('Remainder if possible', 'Остаток, где возможно')],
+            ['full', t('Full original', 'Весь оригинал')],
+            ['five', t('Up to five lines', 'До пяти строк')],
+          ],
+          rust: [
+            ['first', t('Stop after preview', 'Остановиться на обзоре')],
+            ['remainder', t('Remaining diagnostics', 'Остальная диагностика')],
+            ['second_cap', t('Cap the supplement too', 'Ограничить и дополнение')],
+            ['diagnostics', t('Retry with -C 0', 'Повторить с -C 0')],
+            ['full', t('Read original', 'Весь оригинал')],
+          ],
+          code: [
+            ['repeat', t('Fresh outline for each lookup', 'Новое оглавление на каждый запрос')],
+            ['once', t('One outline per file version', 'Одно оглавление на версию файла')],
+            ['reuse', t('Reuse whole definitions too', 'Повторно использовать и код')],
+          ],
+          search: [
+            ['jsonl', 'rg --json'], ['plain', 'rg -n'], ['heading', 'rg --heading'],
+            ['column', 'rg --column'], ['color', 'rg · ANSI'], ['git', 'git grep -n'],
+            ['git_color', 'git grep · ANSI'], ['ordinary', t('All ordinary outputs', 'Все обычные ответы')],
+          ],
+          failures: [['plain', ordinary], ['issues', '--issues'], ['compact', '--issues -C 0']],
+          speed: Object.entries(groups),
+        };
+        const caps = {
+          mix: ['ordinary', '400', '800'], rust: ['240', '400', '800'],
+          failures: ['80', '120', '160', '240', '400', '800', 'unlimited'],
+          speed: ['ordinary', '400'],
+        }[section] || [];
+        const [cap, policy] = state[section];
+        text('policy', labels[section]);
+        $('budget').hidden = !caps.length;
+        $('rateBox').hidden = section !== 'mix';
+        $('read').replaceChildren();
+        for (const [value, title] of options[section]) add($('read'), 'option', title).value = value;
+        $('read').value = policy;
+        const names = {ordinary, unlimited: t('No cap', 'Без лимита')};
+        buttons('caps', caps.map((v) => [v, names[v] || v]), cap, (v) => {
+          state[section][0] = v;
+          render();
+        });
+        render();
+      }
+
       function setup() {
         document.documentElement.lang = ru ? 'ru' : 'en';
+        $('language').lang = ru ? 'en' : 'ru';
+        $('sections').setAttribute('aria-label', t('Experiments', 'Эксперименты'));
         text('language', t('Русский', 'English'));
         text('method', t('How this was measured', 'Как проводились измерения'));
         text('link', t('Reproduce the checks ↗', 'Повторить проверки ↗'));
-        text(
-          'limits',
-          t(
-            'Local calculations. Text tokens cannot predict a subscription limit.',
-            'Расчёты выполняются локально. По токенам текста нельзя предсказать расход лимита подписки.',
-          ),
-        );
-        text('chartTitle', t('Total text tokens', 'Итоговый расход токенов текста'));
-        text('policy', t('Reading policy', 'Когда дочитывать'));
+        text('limits', t('Local calculations. Text tokens cannot predict a subscription limit.',
+          'Расчёты выполняются локально. По токенам текста нельзя предсказать расход лимита подписки.'));
         text('budLabel', t('Tokens per output', 'Токенов на один результат'));
-        text('rateTitle', t('Reopen originals', 'Открывать оригиналы'));
-        const labels = [
-          t('Failure logs', 'Журналы сбоев'),
-          t('Mixed outputs', 'Разные задачи'),
-          t('Code navigation', 'Чтение кода'),
-          t('Compiler hints', 'Компилятор'),
+        text('rateTitle', t('Read again', 'Дочитывать'));
+        const names = [
+          ['mix', t('Mixed tasks', 'Разные задачи')], ['rust', t('Rust compiler', 'Компилятор Rust')],
+          ['code', t('Source code', 'Чтение кода')], ['search', t('Search', 'Поиск')],
+          ['failures', t('Failures', 'Ошибки')],
         ];
-        buttons(
-          'sections',
-          labels.map((x, i) => [i, x]),
-          section,
-          (i) => {
-            section = i;
-            configure();
-          },
-        );
-        $('read').replaceChildren();
-        for (const [value, title] of [
-          ['first', t('First view only', 'Только первый ответ')],
-          ['after_miss', t('On a missed detail', 'Если пропущена деталь')],
-          ['after_every_excerpt', t('After every excerpt', 'После каждой выборки')],
-        ]) {
-          const option = add($('read'), 'option', title);
-          option.value = value;
-        }
-        $('read').value = policy;
-        text('corpusTitle', t('Reports', 'Набор отчётов'));
-        text('compilerTitle', t('Reopen the original', 'Когда дочитывать'));
-        for (const [id, options] of [
-          [
-            'corpus',
-            [
-              ['projects', t('Ten projects', 'Десять проектов')],
-              ['clippy', 'Rust Clippy'],
-              ['fresh', t('Five new projects', 'Пять новых проектов')],
-            ],
-          ],
-          [
-            'compilerPolicy',
-            [
-              ['first', t('First view only', 'Только первый ответ')],
-              ['after_miss', t('Missing error or location', 'Пропущена ошибка или адрес')],
-              [
-                'after_miss_or_help',
-                t('Any of those or a hint', 'Ошибка, адрес или подсказка'),
-              ],
-            ],
-          ],
-        ]) {
-          const field = $(id);
-          const active = field.value || options[0][0];
-          field.replaceChildren();
-          for (const [value, title] of options) add(field, 'option', title).value = value;
-          field.value = active;
-          field.onchange = render;
-        }
+        if (db.latency) names.push(['speed', t('Speed', 'Скорость')]);
+        buttons('sections', names, section, (key) => {
+          section = key;
+          configure();
+        });
         configure();
       }
-      function configure() {
-        $('settings').hidden = section === 2;
-        $('rateBox').hidden = section !== 1;
-        $('readBox').hidden = section !== 0;
-        $('compilerBox').hidden = $('corpusBox').hidden = section !== 3;
-        const caps =
-          section === 0
-            ? ['80', '120', '160', '240', '400', '800', 'unlimited']
-            : section === 3
-              ? ['160', '240', '400', 'unlimited']
-              : ['ordinary', '400', '800'];
-        const labels = {
-          ordinary: t('Ordinary', 'Обычный'),
-          unlimited: t('No cap', 'Без лимита'),
-        };
-        if (section !== 2)
-          buttons(
-            'caps',
-            caps.map((v) => [v, labels[v] || v]),
-            choices[section],
-            (k) => {
-              choices[section] = k;
-              render();
-            },
-          );
-        render();
-      }
+
       $('settings').onsubmit = (e) => e.preventDefault();
       $('language').onclick = () => {
         ru = !ru;
@@ -1134,7 +1069,7 @@
       };
       $('rate').oninput = render;
       $('read').onchange = () => {
-        policy = $('read').value;
+        state[section][1] = $('read').value;
         render();
       };
       setup();

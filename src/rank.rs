@@ -3,7 +3,7 @@
 use crate::{
     Row,
     input::strip_ansi,
-    text::{critical, fold_case, numbers, query_offset, severe as hard},
+    text::{critical, fold_case, numbers, plain_alert, query_offset, severe as hard},
 };
 use regex::Regex;
 use std::borrow::Cow;
@@ -20,6 +20,7 @@ macro_rules! re {
 const OUTCOME: &str = concat!(
     r"(?i)^(?:",
     r"=*\s*\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?)\b.*\bin [0-9.]+s.*",
+    r"|\d+% tests passed, \d+ tests failed out of \d+",
     r"|test result: (?:ok|failed)\.\s+\d+ passed;\s+\d+ failed;.*",
     r"|tests run:\s*\d+,\s*failures:\s*\d+,\s*errors:\s*\d+.*",
     r"|(?:tests|test suites):\s+\d+ (?:passed|failed|skipped|total)\b.*",
@@ -42,6 +43,7 @@ fn possible_outcome(text: &str) -> bool {
     lower.starts_with("test ")
         || lower.starts_with("tests")
         || lower.starts_with("found ")
+        || lower.contains("% tests passed, ")
         || lower.starts_with("all ")
         || lower.contains(" code ")
         || lower.contains("in ")
@@ -89,13 +91,76 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
     found
 }
 
+// TAP counters may use aligned columns. A trailing message makes the
+// row ambiguous, so only accept exactly three fields and decimal digits.
+pub(crate) fn tap_count(text: &str) -> Option<(&str, &str)> {
+    let mut fields = text.split_whitespace();
+    if fields.next()? != "#" {
+        return None;
+    }
+    let key = fields.next()?;
+    let value = fields.next()?;
+    (fields.next().is_none() && value.bytes().all(|b| b.is_ascii_digit())).then_some((key, value))
+}
+
+// A successful test may be named after the error it is checking.
+// Require a complete result row. Keep ambiguous or appended diagnostics.
+fn passed_test(line: &str) -> bool {
+    let candidate = line.trim_start();
+    if !(candidate.starts_with("ok ")
+        || candidate.starts_with("--- PASS: ")
+        || candidate.starts_with("PASS ")
+        || line.contains(" ... ok")
+        || line.contains('\x1b'))
+        || line.chars().count() >= 1200
+    {
+        return false;
+    }
+    let clean = strip_ansi(line);
+    let text = clean.trim();
+    if let Some((number, name)) = text.strip_prefix("ok ").and_then(|s| s.split_once(" - ")) {
+        // Stick to simple TAP titles. A colon or a directive may introduce
+        // another message on the same row.
+        return !number.is_empty()
+            && !number.starts_with('0')
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && name.starts_with(char::is_alphanumeric)
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'));
+    }
+    if text.starts_with("--- PASS: ") {
+        return re!(r"(?-u)^--- PASS: (?:Test|Fuzz|Example)\w*(?:/[\w.=-]+)* \(\d+\.\d+s\)$")
+            .is_match(text);
+    }
+    if text.starts_with("PASS ") {
+        return re!(r"(?-u)^PASS +[\w./-]+\.(?:spec|test)\.[cm]?[jt]sx?$").is_match(text);
+    }
+    if !text.ends_with(" ... ok") {
+        return false;
+    }
+    if let Some(path) = text
+        .strip_prefix("test ")
+        .and_then(|s| s.strip_suffix(" ... ok"))
+    {
+        return path.split("::").all(|word| {
+            let mut chars = word.strip_prefix("r#").unwrap_or(word).chars();
+            chars
+                .next()
+                .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
+                && chars.all(unicode_ident::is_xid_continue)
+        });
+    }
+    re!(r"^(?:test\w+|runTest)(?: \([^()]*\))? \.\.\. ok$").is_match(text)
+}
+
 pub(crate) fn diagnostic(row: &Row) -> Option<(usize, bool)> {
     let line = row.text.as_ref();
     let pointer = row.label.starts_with('/');
-    if row.label.bytes().all(|b| b.is_ascii_digit())
-        && (line.contains(" ... ok") || line.contains('\x1b'))
-        && line.chars().count() < 1200
-        && re!(r"^(?:test\w+|runTest)(?: \([^()]*\))? \.\.\. ok$").is_match(strip_ansi(line).trim())
+    if row.label.bytes().all(|b| b.is_ascii_digit()) && passed_test(line) {
+        return None;
+    }
+    if !pointer && line.contains("timeout") && crate::toolchains::timeout_setting(&strip_ansi(line))
     {
         return None;
     }
@@ -106,20 +171,34 @@ pub(crate) fn diagnostic(row: &Row) -> Option<(usize, bool)> {
     } else {
         Cow::Borrowed(line)
     };
-    if let Some(first) = critical(&scan) {
-        let cleaned = if pointer {
-            Cow::Borrowed(scan.as_ref())
-        } else {
-            crate::evidence::without_empty_counts(&scan)
-        };
-        let alert = if matches!(cleaned, Cow::Borrowed(_)) {
-            Some(first)
-        } else {
-            critical(&cleaned)
-        };
-        if let Some(pos) = alert {
-            return Some(hard(&cleaned).map_or((pos, false), |j| (j, true)));
+    // A style transition can separate a zero from "failed" or split the word.
+    // Mask on visible text, then map just the chosen location back to raw bytes.
+    let mut severe = false;
+    if let Some(at) = crate::input::diagnostic_offset(&scan, |plain| {
+        let first = plain_alert(plain, false)?;
+        if !pointer
+            && plain.trim_start().starts_with('#')
+            && tap_count(plain).is_some_and(|(key, value)| {
+                key.eq_ignore_ascii_case("fail") && value.bytes().all(|b| b == b'0')
+            })
+        {
+            return None;
         }
+        let cleaned = if pointer {
+            Cow::Borrowed(plain)
+        } else {
+            crate::evidence::without_empty_counts(plain)
+        };
+        let pos = if matches!(cleaned, Cow::Borrowed(_)) {
+            first
+        } else {
+            plain_alert(&cleaned, false)?
+        };
+        let strong = plain_alert(&cleaned, true);
+        severe = strong.is_some();
+        Some(strong.unwrap_or(pos))
+    }) {
+        return Some((at, severe));
     }
     if !pointer && let Some(pos) = crate::evidence::extra_failure(&scan) {
         return Some((pos, true));
@@ -290,6 +369,7 @@ pub struct Ranking {
     pub marks: Vec<Mark>,
     pub hits: usize,
     pub alerts: usize,
+    pub diagnostic_log: bool,
     pub failure_evidence: bool,
     pub messages: usize,
     pub order: Vec<usize>,
@@ -369,7 +449,13 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks[i].footer = true;
     }
     let groups = groups.map(|x| spread(&x));
-    let mut queue = if !changed && terms.is_empty() && alerts > 0 {
+    let diagnostic_log = !changed
+        && terms.is_empty()
+        && alerts > 0
+        && rows
+            .first()
+            .is_some_and(|r| r.label.as_bytes().first().is_some_and(u8::is_ascii_digit));
+    let mut queue = if diagnostic_log {
         crate::evidence::priorities(rows)
     } else {
         Vec::new()
@@ -454,6 +540,7 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         marks,
         hits,
         alerts,
+        diagnostic_log,
         failure_evidence,
         messages,
         order,
@@ -465,6 +552,37 @@ mod tests {
     use super::{OUTCOME, possible_outcome, summaries};
     use crate::Row;
     use regex::Regex;
+
+    #[test]
+    fn zero_counts_do_not_move_a_colored_diagnostic() {
+        for (marker, strong) in [("warning", false), ("error", true)] {
+            let raw =
+                format!("雪 \x1b[32m0\x1b[0m fai\x1b[1mled\x1b[0m Δ \x1b[31m{marker}\x1b[0m: text");
+            let row = Row::new("1".into(), raw.as_str());
+            assert_eq!(
+                super::diagnostic(&row),
+                Some((raw.find(marker).unwrap(), strong))
+            );
+        }
+        for clean in [
+            "# fail  0",
+            "# FAIL\t0",
+            "# fail 00",
+            "0 \x1b[31merr\x1b[0mors",
+        ] {
+            assert_eq!(super::diagnostic(&Row::new("1".into(), clean)), None);
+        }
+        for real in [
+            "# fail  2",
+            "# fail 01",
+            "# fail  0 error: disk",
+            "errors: 0.1",
+        ] {
+            assert!(
+                super::diagnostic(&Row::new("1".into(), real)).is_some_and(|(_, strong)| strong)
+            );
+        }
+    }
 
     #[test]
     fn fast_summary_gate_keeps_the_supported_formats() {

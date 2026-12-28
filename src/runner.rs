@@ -127,7 +127,7 @@ fn capture(argv: &[OsString], mask: libc::mode_t, code: &mut u8) -> Result<(Exit
     Ok((status, raw))
 }
 
-fn failure(raw: &str, label: &str, args: &Args) -> Result<Pending> {
+fn failure(raw: &str, label: &str, args: &Args, delivery: &mut super::Delivery) -> Result<Pending> {
     if raw.is_empty() {
         let text = format!("[{label} · no output]\n");
         let n = count(&text);
@@ -146,6 +146,7 @@ fn failure(raw: &str, label: &str, args: &Args) -> Result<Pending> {
                 cap,
                 budget::Options {
                     note: label,
+                    context: args.context,
                     structured: false,
                     ..Default::default()
                 },
@@ -154,6 +155,7 @@ fn failure(raw: &str, label: &str, args: &Args) -> Result<Pending> {
             full
         }
     };
+    delivery.preview(args, &id, &out, Some(label));
     let snapshot = storage::Encoded::new(&id, raw, source, None)?;
     Ok(Pending::from_snapshot(
         "run/failure",
@@ -164,7 +166,11 @@ fn failure(raw: &str, label: &str, args: &Args) -> Result<Pending> {
     ))
 }
 
-pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
+pub(super) fn run(
+    mask: libc::mode_t,
+    code: &mut u8,
+    delivery: &mut super::Delivery,
+) -> Result<String> {
     let cmd = Run::parse_from(env::args_os().skip(1));
     ensure!(!cmd.command[0].is_empty(), "empty program name");
     let mut args = Args {
@@ -211,9 +217,10 @@ pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
     }
     let raw = input::decode(bytes).map_err(|e| anyhow::anyhow!("{display} · {e}"))?;
     let out = if status.success() {
-        args.view(raw)
+        args.view(raw, delivery)
     } else {
-        failure(&raw, &display, &args).and_then(|prepared| with_store(|db, _| prepared.commit(db)))
+        failure(&raw, &display, &args, delivery)
+            .and_then(|prepared| delivery.stage(|db, _, _| prepared.commit(db)))
     }
     .with_context(|| format!("{display} · processing captured output failed"))?;
     if status.success() {

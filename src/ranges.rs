@@ -51,6 +51,40 @@ pub(crate) fn append(out: &mut String, rows: &[&str], spans: &[(usize, usize)]) 
     }
 }
 
+pub(crate) fn spans(mask: &[bool], context: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::<(usize, usize)>::new();
+    for (i, &hit) in mask.iter().enumerate() {
+        if !hit {
+            continue;
+        }
+        let start = i.saturating_sub(context);
+        let end = (i + 1).saturating_add(context).min(mask.len());
+        if let Some((_, prev)) = out.last_mut()
+            && start <= *prev
+        {
+            *prev = end;
+        } else {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+/// For one or two consecutive lines the existing preview notation is
+/// cheaper than a standalone range label. Keep larger blocks untouched.
+/// A payload can itself look like a label. Range lengths are authoritative.
+pub(crate) fn compact(out: &mut String, lines: &[&str], blocks: &[(usize, usize)]) {
+    for &(a, b) in blocks {
+        if b - a <= 2 {
+            for (k, row) in lines[a..b].iter().enumerate() {
+                write!(out, "{}|{row}", a + k + 1).unwrap();
+            }
+        } else {
+            append(out, lines, &[(a, b)]);
+        }
+    }
+}
+
 /// Validate the entire selection before rendering it. Coalesce touching
 /// intervals so that no two labels ever describe the same input line.
 pub fn selected(s: &str, spec: &str, mut header: String) -> Result<String> {

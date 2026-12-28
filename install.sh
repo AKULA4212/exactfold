@@ -2,7 +2,7 @@
 # Install from a downloaded and verified Linux release archive.
 set -euo pipefail
 umask 077
-version=0.5.1
+version=0.6.0
 fail() { printf 'exactfold: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Run bash install.sh in the extracted release to install for this user.' \
