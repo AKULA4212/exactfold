@@ -8,7 +8,7 @@
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
-    <title>ExactFold · 0.5.0</title>
+    <title>ExactFold · 0.5.1</title>
     <style>
       :root {
         color-scheme: light;
@@ -512,7 +512,7 @@
               stroke-linecap="round"
               stroke-linejoin="round"
             /></svg
-          >ExactFold <span class="version">0.5.0</span>
+          >ExactFold <span class="version">0.5.1</span>
         </div>
         <button type="button" id="language">Русский</button>
       </header>
@@ -531,6 +531,14 @@
         <label id="readBox"
           ><span id="policy"></span
           ><select id="read"></select
+        ></label>
+        <label id="corpusBox" hidden
+          ><span id="corpusTitle"></span
+          ><select id="corpus"></select
+        ></label>
+        <label id="compilerBox" hidden
+          ><span id="compilerTitle"></span
+          ><select id="compilerPolicy"></select
         ></label>
         <label id="rateBox" hidden
           ><span class="flex"
@@ -560,7 +568,7 @@
         <span id="limits"></span
         ><a
           id="link"
-          href="https://github.com/AKULA4212/exactfold/blob/v0.5.0/benchmarks/README.md"
+          href="https://github.com/AKULA4212/exactfold/blob/v0.5.1/benchmarks/README.md"
           rel="noreferrer"
         ></a>
       </footer>
@@ -577,7 +585,7 @@
         (location.hash !== '#en' && navigator.language.toLowerCase().startsWith('ru'));
       let section = 0,
         policy = 'first';
-      const choices = ['400', 'ordinary'];
+      const choices = ['400', 'ordinary', null, '400'];
       const t = (left, right) => (ru ? right : left);
       const fmt = (n, d = 0) =>
         Number(n).toLocaleString(ru ? 'ru-RU' : 'en-US', {
@@ -770,9 +778,9 @@
         stats(
           source,
           total,
-          t('0.5.0 vs direct reading', '0.5.0 относительно прямого чтения'),
+          t('0.5.1 vs direct reading', '0.5.1 относительно прямого чтения'),
           [
-            [fmt(newer.previews), t('Partial previews in 0.5.0', 'Неполных обзоров в 0.5.0')],
+            [fmt(newer.previews), t('Partial previews in 0.5.1', 'Неполных обзоров в 0.5.1')],
             [
               fmt((100 * (source - newer.shown - newer.pipe)) / newer.full_get, 1) + '%',
               t('Break-even full read rate', 'Доля чтений, при которой выгода исчезает'),
@@ -906,8 +914,118 @@
           ),
         );
       }
+      function compiler() {
+        const cap = choices[3];
+        const mode = $('compilerPolicy').value;
+        const dataset = $('corpus').value;
+        const records = db.compiler[dataset].totals;
+        const before = records[cap + '-old_issues'];
+        const after = records[cap + '-issues'];
+        const focused = records[cap + '-issues_c0'];
+        const rows = [
+          ['0.5.0 --issues', before],
+          ['0.5.1 --issues', after],
+          ['0.5.1 --issues -C 0', focused],
+        ];
+        const frac = (x, y) => fmt(x) + ' / ' + fmt(y);
+        text(
+          'heading',
+          t('Did the compiler’s advice survive?', 'Сохранились ли подсказки компилятора?'),
+        );
+        const leads = {
+          projects: t(
+            ' saved reports across ten projects. These examples informed the change.',
+            ' отчёта из десяти проектов. На них настроили отбор подсказок.',
+          ),
+          clippy: t(
+            ' Rust Clippy reports. These revealed a case where help is given without a file location.',
+            ' отчёт Rust Clippy. В этом наборе обнаружились подсказки без адреса файла.',
+          ),
+          fresh: t(
+            ' additional reports from five projects. These were tested after the change was finalized.',
+            ' дополнительных отчётов из пяти проектов. На них проверили уже готовую доработку.',
+          ),
+        };
+        text('lead', fmt(after.cases) + leads[dataset]);
+        stats(
+          before[mode],
+          after[mode],
+          t(
+            '0.5.1 vs 0.5.0, same context',
+            '0.5.1 и 0.5.0 с одинаковым числом соседних строк',
+          ),
+          [
+            [
+              frac(after.help_seen, after.help),
+              t('Help lines visible in 0.5.1', 'Видимых строк help в 0.5.1'),
+            ],
+            [
+              frac(after.all_with_help, after.cases),
+              t(
+                'Reports with every checked error, location and hint',
+                'Отчётов со всеми проверяемыми ошибками, адресами и советами',
+              ),
+            ],
+          ],
+        );
+        chart(rows.map(([label, d], i) => [label, d[mode], ['', 'mid', 'last'][i]]));
+        text(
+          'note',
+          mode === 'first'
+            ? t(
+                'Longer excerpts can retain a fix that would otherwise require another read. Try charging the full read on a missing clue.',
+                'В более длинном ответе может поместиться совет по исправлению. Попробуйте учесть полное чтение при пропуске.',
+              )
+            : t(
+                'The benchmark knows the complete report. A person or agent might not know when to request a missing line.',
+                'Стенд знает, какие строки пропущены. Человек или агент не всегда может это заметить.',
+              ),
+        );
+        text(
+          'command',
+          'exactfold run --issues -C 0' +
+            (cap === 'unlimited' ? '' : ' -b ' + cap) +
+            ' -- cargo check',
+        );
+        table(
+          [
+            t('Mode', 'Режим'),
+            t('Errors', 'Ошибки'),
+            t('Locations', 'Адреса'),
+            t('Help lines', 'Подсказки'),
+            t('First read', 'Сразу'),
+            t('Readback', 'Дочитывание'),
+            t('Total', 'Итого'),
+          ],
+          rows.map(([label, d]) => [
+            label,
+            frac(d.errors_seen, d.errors),
+            frac(d.locations_seen, d.locations),
+            frac(d.help_seen, d.help),
+            fmt(d.first),
+            fmt(d[mode] - d.first),
+            fmt(d[mode]),
+          ]),
+        );
+        text(
+          'caption',
+          t('Originals alone cost ', 'Исходные отчёты содержат ') +
+            fmt(after.source) +
+            t(
+              ' tokens. The final row requests zero neighboring lines. Counts include the wrapper and returned text.',
+              ' токенов. В последней строке не запрошены соседние строки. Учтены текст вызова и ответ.',
+            ),
+        );
+        text(
+          'detail',
+          t(
+            'The script reads committed .stderr files without running project code. An error, location marked with --> or help line must match the entire original row at its own position. File names and line numbers can repeat. The two readback models add one complete retrieval per report missing a checked row. Every snapshot was verified byte for byte.',
+            'Скрипт читает файлы .stderr из Git без запуска кода проектов. Строку ошибки, адрес с меткой --> или подсказку help засчитывают при полном совпадении текста и номера строки. При пропуске модель добавляет одно полное чтение отчёта. Каждый сохранённый оригинал проверен побайтно.',
+          ),
+        );
+      }
       function render() {
-        [failures, mixed, blocks][section]();
+        [failures, mixed, blocks, compiler][section]();
       }
       function setup() {
         document.documentElement.lang = ru ? 'ru' : 'en';
@@ -929,6 +1047,7 @@
           t('Failure logs', 'Журналы сбоев'),
           t('Mixed outputs', 'Разные задачи'),
           t('Code navigation', 'Чтение кода'),
+          t('Compiler hints', 'Компилятор'),
         ];
         buttons(
           'sections',
@@ -949,16 +1068,49 @@
           option.value = value;
         }
         $('read').value = policy;
+        text('corpusTitle', t('Reports', 'Набор отчётов'));
+        text('compilerTitle', t('Reopen the original', 'Когда дочитывать'));
+        for (const [id, options] of [
+          [
+            'corpus',
+            [
+              ['projects', t('Ten projects', 'Десять проектов')],
+              ['clippy', 'Rust Clippy'],
+              ['fresh', t('Five new projects', 'Пять новых проектов')],
+            ],
+          ],
+          [
+            'compilerPolicy',
+            [
+              ['first', t('First view only', 'Только первый ответ')],
+              ['after_miss', t('Missing error or location', 'Пропущена ошибка или адрес')],
+              [
+                'after_miss_or_help',
+                t('Any of those or a hint', 'Ошибка, адрес или подсказка'),
+              ],
+            ],
+          ],
+        ]) {
+          const field = $(id);
+          const active = field.value || options[0][0];
+          field.replaceChildren();
+          for (const [value, title] of options) add(field, 'option', title).value = value;
+          field.value = active;
+          field.onchange = render;
+        }
         configure();
       }
       function configure() {
         $('settings').hidden = section === 2;
         $('rateBox').hidden = section !== 1;
         $('readBox').hidden = section !== 0;
+        $('compilerBox').hidden = $('corpusBox').hidden = section !== 3;
         const caps =
           section === 0
             ? ['80', '120', '160', '240', '400', '800', 'unlimited']
-            : ['ordinary', '400', '800'];
+            : section === 3
+              ? ['160', '240', '400', 'unlimited']
+              : ['ordinary', '400', '800'];
         const labels = {
           ordinary: t('Ordinary', 'Обычный'),
           unlimited: t('No cap', 'Без лимита'),
