@@ -335,3 +335,39 @@ fn keep_every_edit_before_spending_the_cap_on_context() {
         assert!(count(&v) <= 140);
     }
 }
+
+#[test]
+fn diagnostics_share_one_budget_and_keep_separate_originals() {
+    let dir = Sandbox::new();
+    let first = "processing request\n".repeat(240) + "ERROR api route 17\n";
+    let second = (0..180)
+        .map(|i| format!("WARNING {:?}: job {i} slow\n", i * 29))
+        .collect::<String>()
+        + "FATAL storage offline";
+    let third = "uncategorized result";
+    fs::write(dir.0.join("a.log"), &first).unwrap();
+    fs::write(dir.0.join("b.log"), &second).unwrap();
+    fs::write(dir.0.join("c.log"), third).unwrap();
+    let files = ["a.log", "b.log", "c.log"];
+    dir.bad(&["pack", "--issues", "--delta", "a.log"], b"");
+    dir.bad(&["pack", "--issues", "-q", "route", "a.log"], b"");
+    dir.bad(&["pack", "--issues", "-b", "80", "a.log", "b.log"], b"");
+    assert!(!dir.file().exists());
+    for budget in [360, 960, 9000] {
+        let mut args = vec!["pack", "--issues", "-b"];
+        let cap = budget.to_string();
+        args.push(&cap);
+        args.extend_from_slice(&files);
+        let got = dir.ok(&args, "");
+        assert!(got.contains("[pack issues · 3 files]\n") && count(&got) <= budget);
+        assert!(
+            got.contains("api route 17") && got.contains("storage offline") && got.contains(third)
+        );
+        for raw in [&first[..], &second[..], third] {
+            let id = digest(raw);
+            assert!(got.contains(&id));
+            assert_eq!(dir.ok(&["get", &id], ""), raw);
+        }
+    }
+    assert_eq!(dir.ledger()["totals"]["ordinary_filter_delta"], 0);
+}

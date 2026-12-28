@@ -445,3 +445,67 @@ fn run_pins_the_base_before_a_child_can_change_the_label() {
     );
     assert!(!p.status.success() && !dir.0.join("marker").exists());
 }
+
+#[test]
+fn one_read_can_recover_disjoint_overlapping_and_unsorted_lines() {
+    let dir = Sandbox::new();
+    let raw = "one\r\nдва 🧭\r\n\nfour\nfive\nsix\nseven\n終";
+    let id = digest(raw);
+    let list = "8,2:3,5,1:2,8:8";
+    let body = "[L1:3]\none\r\nдва 🧭\r\n\n[L5]\nfive\n[L8]\n終";
+    assert_eq!(
+        dir.ok(&["-L", list], raw),
+        format!("[lines · exactfold get {id}]\n{body}")
+    );
+    assert_eq!(dir.ok(&["get", &id, list], ""), body);
+    assert_eq!(dir.ok(&["get", "last", "--lines", list], ""), body);
+    let ledger = dir.ledger();
+    assert_eq!(ledger["totals"]["read_tokens"], 2 * count(body));
+    assert_eq!(ledger["totals"]["ordinary_filter_delta"], 0);
+    assert_eq!(dir.ok(&["get", &id, "2"], ""), "два 🧭\r\n");
+    assert_eq!(dir.ok(&["get", &id, "2", "--chars", "5:5"], ""), "🧭");
+    assert_eq!(dir.ok(&["get", &id, "7:100"], ""), "seven\n終");
+    assert_eq!(dir.ok(&["get", &id, "3,4,5"], ""), "[L3:5]\n\nfour\nfive\n");
+    assert_eq!(dir.ok(&["get", &id], ""), raw);
+}
+
+#[test]
+fn a_bad_or_oversized_block_aborts_the_whole_selection() {
+    let dir = Sandbox::new();
+    let raw = format!("one\n{}\nprivate fixture\nfinal", "ab cd ".repeat(120));
+    let large = "1,".repeat(64) + "2";
+    for list in [
+        "1:2,4:7",
+        "1,0",
+        "2,01",
+        "2, 4",
+        "2,,3",
+        "1,",
+        "1,4:1",
+        "4,:2",
+        "99999999999999999999999,2",
+        &large,
+    ] {
+        dir.bad(&["-L", list], raw.as_bytes());
+    }
+    dir.bad(&["-L", "2:4", "-b", "80"], raw.as_bytes());
+    dir.bad(&["--lines", "1:3", "-q", "data"], raw.as_bytes());
+    assert!(!dir.file().exists());
+    dir.ok(&["save"], &raw);
+    let before = dir.ledger();
+    for spec in ["1,2:5", "1,", "2,03", &large] {
+        dir.bad(&["get", "last", spec], b"");
+    }
+    dir.bad(&["get", "last", "1,3", "--chars", "1:2"], b"");
+    dir.bad(&["get", "last", "1,3", "--lines", "1:2"], b"");
+    dir.bad(&["get", "last", "1,2", "-b", "80"], b"");
+    assert_eq!(dir.ledger(), before);
+    let out = dir.ok(&["get", "last", "2,4"], "");
+    let exact = count(&out);
+    assert!(exact > 80);
+    assert_eq!(
+        dir.ok(&["get", "last", "2,4", "-b", &exact.to_string()], ""),
+        out
+    );
+    dir.bad(&["get", "last", "2,4", "-b", &(exact - 1).to_string()], b"");
+}

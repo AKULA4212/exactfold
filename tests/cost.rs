@@ -391,3 +391,27 @@ fn sweep_defaults_are_unique_and_synthetic_results_are_labeled() {
     }
     assert!(!dir.file().exists());
 }
+
+#[test]
+fn exact_blocks_have_the_same_cost_on_a_dry_run() {
+    let raw = "private-fixture with data\n".repeat(90);
+    compare(&raw, &["-L", "1,4,11:15,12"], 240);
+    let s = Sandbox::new();
+    s.bad(&["cost", "--lines", "1,99"], raw.as_bytes());
+    s.bad(&["cost", "--lines", "1,2:80", "-b", "80"], raw.as_bytes());
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn diagnostic_cost_uses_the_same_renderer_and_does_not_leak_the_input() {
+    let raw = "private-fixture with data\n".repeat(90) + "ERROR: unexpected state\n";
+    compare(&raw, &["--issues"], 240);
+    compare(&raw, &["--issues", "-C", "0"], 160);
+    compare(&"ERROR: private-fixture\n".repeat(80), &["--issues"], 80);
+    let s = Sandbox::new();
+    s.bad(&["cost", "--issues", "-q", "x"], raw.as_bytes());
+    s.bad(&["cost", "--replay", "--issues", "-"], raw.as_bytes());
+    let demo = ledger(&s, &["--demo", "--issues"], "");
+    assert_eq!(demo["views"][2]["mode"], "issues");
+    assert!(!s.file().exists());
+}

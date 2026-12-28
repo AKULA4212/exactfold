@@ -191,3 +191,13 @@ fn source_selection_preserves_crlf_and_nested_definitions() {
     assert_eq!(view.spans, [(1, 4)]);
     assert!(python::source("def f():\r    return 42\r", &[], false).is_err());
 }
+
+#[test]
+fn repeated_lines_must_pay_for_their_reference() {
+    let cheap = " ".repeat(128) + "\n";
+    // A long run of spaces is almost free in the vocabulary.
+    assert!(repeat::fold(&format!("{cheap}x\n{cheap}"), &[], b"").is_none());
+    let row = "手動で検査。履歴と写真を保存して完了します。\n";
+    let view = repeat::fold(&format!("{row}new\n{row}"), &[], b"").unwrap();
+    assert_eq!(view, format!("{row}new\n[L3 = L1]\n"));
+}
