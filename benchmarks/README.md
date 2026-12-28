@@ -2,22 +2,56 @@
 
 These checks count text that a person or agent would actually receive, including the recovery header. Every shortened view must fit its requested budget when counted by independent Python `tiktoken`. Each one is read back by ID and compared byte for byte with the input. A missing fact is a miss even when the file can be recovered. An unchanged raw output needs no snapshot.
 
-## Run locally
+## Compare 0.4.1 with 0.5.0
+
+Run from the root of a trusted v0.5.0 checkout. Use absolute paths to the two static executables. Python is only needed for the benchmarks. The first tokenizer call may download the vocabulary. The [release tables](../BENCHMARKS.md) and [aggregate JSON](https://github.com/AKULA4212/exactfold/blob/v0.5.0/measurements-0.5.0.json) include both the wins and the cases where a shorter view cost more overall.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install tiktoken==0.14.0 pytest==9.2.0
+old=/path/to/exactfold-0.4.1
+new=/path/to/exactfold-0.5.0
+.venv/bin/python benchmarks/diagnostics.py "$old" "$new" > diagnostics.json
+.venv/bin/python benchmarks/timing.py "$old" "$new" --repeats 180 > timing.json
+```
+
+`diagnostics.py` generates and executes small failing programs and tests in temporary directories, including controlled mutations of this repository’s Python tests. The full run used Linux, Python 3.11.16, rustc 1.100.1, GCC 16.2.1 as `cc`, Clang 23.1.4, GNU Make 4.4.1 and Node 26.10.0. Missing optional compilers or runners reduce coverage. Check the reported case counts. Tool versions, temporary paths and terminal settings can change costs.
+
+For each cap and mode, add the `commands` and `additional` counters. The release used 30 + 12 captured failures and scored 192 + 68 predeclared literal details. `synthetic` is reported separately. Every replay uses the same captured bytes with exit 17. `first` charges the wrapper prefix and reply. `after_miss` also charges a full retrieval on each log that missed any checked detail. `after_every_excerpt` charges every shortened reply. The script checks real recoveries even when the cost model omits them. The JSON contains aggregates only.
+
+### Follow up on several source locations
+
+These commands fetch the six reference revisions without checking out or executing their sources. In Bash, use an empty private directory for `repos`.
+
+```bash
+repos=$(mktemp -d)
+git clone --no-checkout --depth 1 --branch v2.32.5 https://github.com/psf/requests.git "$repos/requests"
+git clone --no-checkout --depth 1 --branch 3.1.1 https://github.com/pallets/flask.git "$repos/flask"
+git clone --no-checkout --depth 1 --branch 8.2.1 https://github.com/pallets/click.git "$repos/click"
+git clone --no-checkout --depth 1 --branch 8.4.1 https://github.com/pytest-dev/pytest.git "$repos/pytest"
+git clone --no-checkout --depth 1 --branch 25.1.0 https://github.com/psf/black.git "$repos/black"
+git clone --no-checkout --depth 1 --branch v2.11.7 https://github.com/pydantic/pydantic.git "$repos/pydantic"
+.venv/bin/python benchmarks/blocks.py "$old" "$new" "$repos"/{requests,flask,click,pytest,black,pydantic} > blocks.json
+```
+
+`blocks.py` parses UTF-8 Python blobs under `src/` and `pydantic/`. It looks for a unique top-level function definition and calls by the same name elsewhere in the file. It takes one line on either side, merges touching ranges, then checks the exact bytes for each method. The price includes the whole `get` command with a 16-digit ID and the returned text. Saving the file and locating the lines are common prerequisites. `cheaper_old` is the sum of the cheaper old method per task. The source checkouts and any readable snapshots stay local. The output records revisions, counts and exclusions.
+
+### Additional checks
 
 Use two absolute paths to compiled Linux binaries. Run these commands from the checkout root. The optional Python environment is only for the benchmarks. The first Python tokenizer call may download its vocabulary.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install tiktoken==0.14.0
-old=/path/to/exactfold-0.3.0
-new=/path/to/exactfold-0.4.1
+old=/path/to/exactfold-0.4.1
+new=/path/to/exactfold-0.5.0
 .venv/bin/python benchmarks/failures.py "$old" "$new" --budgets 80,120,240,400
 .venv/bin/python benchmarks/patches.py "$old" "$new"
 ```
 
 `failures.py` runs its own deliberately failing fixtures in a temporary directory. Install `rustc`, `cc` and `node` for all six command cases. It prints the actual number run. `--json` includes the missing fact names. `patches.py` needs Git and only reads the chosen history or creates temporary repositories. It does not execute programs from the measured checkout. Use a trusted local repository and avoid sensitive material.
 
-Most historical tables below compare 0.3.0 with 0.4.0. Use the tagged binaries in a matching checkout to repeat a specific release comparison. See [0.4.1 results](../BENCHMARKS.md) for updated measurements.
+Most historical tables below compare 0.3.0 with 0.4.0. Use the tagged binaries in a matching checkout to repeat a specific release comparison. See [0.5.0 results](../BENCHMARKS.md) for updated measurements.
 
 ## Failures among passing tests
 
@@ -148,23 +182,23 @@ One run on Linux x86-64 with 12 logical CPUs. These are simultaneous bursts usin
 
 ## Optional MCP client
 
-Run this only in a clean checkout. The client starts a local stdio reader and inspects a fixed set of 23 Python files from this repository. It also checks CRLF and missing final newline preservation, a stale revision error, a fresh read and a rejected path in a temporary directory.
+Run this only in a clean checkout. The client starts a local stdio reader and inspects a fixed set of 23 Python files from this repository. It also checks CRLF and missing final newline preservation, line lists, diagnostic excerpts, a stale revision error, a fresh read and a rejected path in a temporary directory.
 
 ```sh
 .venv/bin/python -m pip install 'mcp==1.30.0' 'tiktoken==0.14.0'
 .venv/bin/python benchmarks/mcp_client.py "$new"
 ```
 
-For each script the Python AST supplies an independent list of named functions and methods spanning 5–80 lines. The script selects the middle entry after sorting by span length. One file had no target and one file containing simulated credentials was refused. All 21 returned selections had the expected source range and full function text. The Python SDK negotiated protocol 2025-11-25. Separate Rust integration tests send 2026-07-28 requests.
+For each script the Python AST supplies an independent list of named functions and methods spanning 5–80 lines. The script selects the middle entry after sorting by span length. One file containing simulated credentials was refused. All 22 returned selections had the expected source range and full function text. The Python SDK negotiated protocol 2025-11-25. Separate Rust integration tests send 2026-07-28 requests.
 
-| Workflow for 21 verified definitions | Text tokens |
+| Workflow for 22 verified definitions in 0.5.0 | Text tokens |
 |---|---:|
-| `cat FILE` plus full source | 46,371 |
-| `exactfold_read` with a known symbol, schema charged once | 5,392 |
-| Same calls with the schema charged on every call | 10,132 |
-| `sed -n 'A,Bp' FILE` with exact lines known in advance | 4,349 |
+| `cat FILE` plus full source | 49,251 |
+| `exactfold_read` with a known symbol, schema charged once | 5,800 |
+| Same calls with the schema charged on every call | 10,672 |
+| `sed -n 'A,Bp' FILE` with exact lines known in advance | 4,730 |
 
-The tool description and schema cost 237 tokens in a compact JSON serialization of the SDK tool object. Each MCP read includes the compact name and arguments object and complete text returned. Shell baselines include command text. This comparison excludes transport envelopes, SDK initialization, failed or skipped cases, token caching and model reasoning. There is no charge here for discovering a symbol or line number. For known lines, direct range reads were cheaper. No estimate here measures an account limit.
+The tool description and schema cost 232 tokens in a compact JSON serialization of the SDK tool object. Each MCP read includes the compact name and arguments object and complete text returned. Shell baselines include command text. This comparison excludes transport envelopes, SDK initialization, failed or skipped cases, token caching and model reasoning. There is no charge here for discovering a symbol or line number. For known lines, direct range reads were cheaper. No estimate here measures an account limit.
 
 ## Multiple changes in one line
 
@@ -368,7 +402,7 @@ Open the generated file locally. Choose English or Russian and move the readback
 Unpack a trusted, verified release for your architecture. Give the script a previous executable and the directory that contains the new installer.
 
 ```sh
-python3 tests/upgrade.py "$old" /path/to/exactfold-0.4.1-linux-x86_64
+python3 tests/upgrade.py "$old" /path/to/exactfold-0.5.0-linux-x86_64
 ```
 
 This creates temporary home and runtime directories, saves a multiline UTF-8 snapshot with CRLF and no trailing newline, upgrades, checks that both versions can read each other's snapshots after rollback and verifies session separation. The test does not change the active launcher.
@@ -386,7 +420,7 @@ python3 benchmarks/architectures.py "$new" /path/to/arm64/exactfold
 
 `architectures.py` checks stdout, stderr and exit status, including multibyte counts, selections, rejected inputs, an offline report and repeated commands. The wrapper runs under emulation on ARM64. The host supplies the child commands. Hardware performance needs a native machine.
 
-To repeat the three-version timing run in this release, set `mid` to the 0.4.0 executable and use the same measuring function with all three binaries.
+To repeat the earlier three-version timing run, use the v0.4.1 checkout, set `old` to 0.3.0 and `new` to 0.4.1, then supply the 0.4.0 executable as `mid`.
 
 ```sh
 mid=/path/to/exactfold-0.4.0

@@ -46,7 +46,7 @@ def exercise(home: Path, commands):
         calls += 1
         return trials[0][0]
 
-    assert verify("--version").strip() == b"0.4.1"
+    assert verify("--version").strip() == b"0.5.0"
     verify("cost", "--demo", "--sweep", "--json")
     verify("cost", "--demo", "--sweep", "--html")
     verify("cost", "--sweep", "-b", "521", "--json", raw=b"some text\n")
@@ -55,6 +55,30 @@ def exercise(home: Path, commands):
     assert verify("--count", raw=b"Hello, world!") == b"4\n"
     verify("init")
     verify("cost", "--demo", "--json")
+    verify("cost", "--demo", "--issues", "--html")
+    trace = (
+        b"working\n" * 150
+        + "ERROR: check учебный\nactual: 7\n".encode()
+        + b"done\n" * 140
+    )
+    assert b"actual: 7" in verify("--issues", "-C", "0", raw=trace)
+    key = hashlib.sha256(trace).hexdigest()[:16]
+    assert verify("get", key) == trace
+    assert b"actual: 7" in verify("get", key, "--issues", "-b", "140")
+    windows = verify("get", key, "152,3:5,5:7")
+    assert windows == b"[L3:7]\n" + b"working\n" * 5 + b"[L152]\nactual: 7\n"
+    assert verify("-L", "3:7,152", raw=trace).endswith(windows)
+    verify("get", key, "2,500", status=2)
+    verify("get", key, "1,100:270", "-b", "80", status=2)
+    verify("cost", "--lines", "3:7,152", "--json", raw=trace)
+    failure = verify(
+        "run", "--issues", "--", "/bin/sh", "-c", "cat; exit 17", raw=trace, status=17
+    )
+    assert b"exit 17" in failure and b"actual: 7" in failure
+    (home / "build.log").write_bytes(trace)
+    verify(
+        "pack", "--issues", "-b", "320", "build.log", "-", raw=trace + b"fatal stop\n"
+    )
     assert b"{{DATA}}" not in verify("cost", "--demo", "--html")
     verify("cost", "--replay", "-", "--json", raw=b'"test"\n"unrelated"\n')
     verify(
