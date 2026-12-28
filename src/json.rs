@@ -13,10 +13,11 @@ enum Value<'a> {
     Array(Vec<Value<'a>>),
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'b> {
     s: &'a str,
+    fields: Option<&'b mut crate::templates::Fields>,
 }
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn ws(&mut self) {
         self.s = self.s.trim_start_matches([' ', '\n', '\r', '\t']);
     }
@@ -90,7 +91,8 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.ws();
-        match self.s.as_bytes().first()? {
+        let before = self.s.len();
+        let value = match self.s.as_bytes().first()? {
             b'"' => Some(Value::Text(self.string()?)),
             b'{' => {
                 self.s = &self.s[1..];
@@ -145,12 +147,25 @@ impl<'a> Parser<'a> {
             b't' if self.eat("true") => Some(Value::Atom("true")),
             b'-' | b'0'..=b'9' => self.number(),
             _ => None,
+        }?;
+        if let Some(fields) = &mut self.fields
+            && matches!(value, Value::Text(_) | Value::Atom(_))
+        {
+            fields.scalar(before, self.s.len());
         }
+        Some(value)
     }
 }
 
 fn parse(s: &str) -> Option<Value<'_>> {
-    let mut p = Parser { s };
+    parse_record(s, None)
+}
+
+fn parse_record<'a>(
+    s: &'a str,
+    fields: Option<&mut crate::templates::Fields>,
+) -> Option<Value<'a>> {
+    let mut p = Parser { s, fields };
     let obj = p.value(0)?;
     p.ws();
     p.s.is_empty().then_some(obj)
@@ -180,6 +195,19 @@ pub(crate) fn spaced_for_checks(s: &str) -> Option<String> {
 }
 
 impl Value<'_> {
+    // An escaped newline, SGR sequence or Unicode scalar can hide a
+    // diagnostic in the serialized text. Check the decoded field itself.
+    fn diagnostic(&self) -> bool {
+        match self {
+            Self::Text(value) => value
+                .split(['\n', '\r'])
+                .any(|line| line.len() >= 4 && crate::text::protect(line)),
+            Self::Object(pairs) => pairs.iter().any(|(_, v)| v.diagnostic()),
+            Self::Array(list) => list.iter().any(Self::diagnostic),
+            Self::Atom(_) => false,
+        }
+    }
+
     fn emit(&self, out: &mut String, empty_at: Option<&[&str]>) {
         if empty_at == Some(&[]) {
             out.push_str("[]");
@@ -291,7 +319,12 @@ fn fields<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     )
 }
 
-fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bool {
+fn tables(
+    rows: &[Value],
+    wrapper: &str,
+    literal: &[Option<&str>],
+    mut consider: impl FnMut(String),
+) -> bool {
     if rows.len() < 3 {
         return false;
     }
@@ -301,15 +334,20 @@ fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bo
         let Value::Object(obj) = row else {
             return false;
         };
+        objects.push(obj);
+        if literal.get(i).is_some_and(Option::is_some) {
+            continue;
+        }
         let keys: Vec<&str> = obj.iter().map(|(k, _)| k.as_ref()).collect();
         let freq = groups.entry(keys).or_insert((0, i));
         freq.0 += 1;
-        objects.push(obj);
     }
-    let (keys, (n, first)) = groups
+    let Some((keys, (n, first))) = groups
         .into_iter()
         .max_by_key(|(_, (n, idx))| (*n, std::cmp::Reverse(*idx)))
-        .unwrap();
+    else {
+        return false;
+    };
     if keys.is_empty() || keys.len() > 256 || n < 3 || n * 2 < rows.len() {
         return false;
     }
@@ -321,8 +359,10 @@ fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bo
     out.push_str("columns ");
     out.push_str(&fields(keys.iter().copied()));
     out.push('\n');
-    for (row, obj) in rows.iter().zip(&objects) {
-        if obj.iter().map(|(k, _)| k.as_ref()).eq(keys.iter().copied()) {
+    for (i, (row, obj)) in rows.iter().zip(&objects).enumerate() {
+        if let Some(Some(line)) = literal.get(i) {
+            out.push_str(line);
+        } else if obj.iter().map(|(k, _)| k.as_ref()).eq(keys.iter().copied()) {
             out.push('[');
             for (i, (_, v)) in obj.iter().enumerate() {
                 if i > 0 {
@@ -341,10 +381,16 @@ fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bo
         return true;
     }
     let mut fixed = Vec::new();
+    let mut positions = Vec::new();
     let mut varying = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         let v = objects[first][i].1.compact();
-        if v.chars().count() >= 12 && objects.iter().skip(1).all(|obj| obj[i].1.compact() == v) {
+        if v.chars().count() >= 12
+            && !crate::text::protect(key)
+            && !objects[first][i].1.diagnostic()
+            && objects.iter().skip(1).all(|obj| obj[i].1.compact() == v)
+        {
+            positions.push(i + 1);
             fixed.push(format!("{}:{v}", quote(key)));
         } else {
             varying.push(i);
@@ -353,8 +399,15 @@ fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bo
     if fixed.is_empty() || varying.is_empty() {
         return true;
     }
+    // A non-leading fixed field needs its original column number. Otherwise
+    // the same view could expand to records with different key order.
+    let order = if positions.iter().copied().eq(1..=fixed.len()) {
+        String::new()
+    } else {
+        format!("fixed positions (1-based) {positions:?}\n")
+    };
     let mut out = format!(
-        "{wrapper}fixed per row {{{}}}\ncolumns {}\n",
+        "{wrapper}fixed per row {{{}}}\n{order}columns {}\n",
         fixed.join(","),
         fields(varying.iter().map(|&i| keys[i]))
     );
@@ -372,11 +425,20 @@ fn tables(rows: &[Value], wrapper: &str, mut consider: impl FnMut(String)) -> bo
     true
 }
 
-pub fn candidates(s: &str, mut consider: impl FnMut(&'static str, String)) -> bool {
+pub fn candidates(s: &str, consider: impl FnMut(&'static str, String)) -> bool {
+    guarded(s, consider).is_some()
+}
+
+/// Return the rows that must also stay literal in a phrase dictionary.
+/// None means the input was not a supported JSON or JSONL document.
+pub(crate) fn guarded(
+    s: &str,
+    mut consider: impl FnMut(&'static str, String),
+) -> Option<Vec<std::ops::Range<usize>>> {
     if let Some(root) = parse(s) {
         match &root {
             Value::Array(items) => {
-                tables(items, "", |v| consider("JSON", v));
+                tables(items, "", &[], |v| consider("JSON", v));
             }
             Value::Object(_) => {
                 if let Some((path, arr)) = nested(&root) {
@@ -386,25 +448,49 @@ pub fn candidates(s: &str, mut consider: impl FnMut(&'static str, String)) -> bo
                     );
                     root.emit(&mut wrapper, Some(&path));
                     wrapper.push('\n');
-                    tables(arr, &wrapper, |v| consider("JSON", v));
+                    tables(arr, &wrapper, &[], |v| consider("JSON", v));
                 }
             }
-            _ => return false,
+            _ => return None,
         }
         consider("JSON", root.compact() + "\n");
-        return true;
+        let mut protected = Vec::new();
+        if s.len() <= crate::aliases::MAX_SOURCE && root.diagnostic() {
+            protected.push(0..s.len());
+        }
+        return Some(protected);
     }
     let mut items = Vec::new();
-    for line in s.trim_matches([' ', '\n', '\r', '\t']).split('\n') {
+    let data = s.trim_matches([' ', '\n', '\r', '\t']);
+    let mut layouts = crate::templates::Templates::new(s, data);
+    let mut fields = crate::templates::Fields::default();
+    let mut offset = s.len() - s.trim_start_matches([' ', '\n', '\r', '\t']).len();
+    let mut protected = Vec::new();
+    let mut literal = Vec::new();
+    for raw in data.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
         if !line.trim_start().starts_with('{') {
-            return false;
+            return None;
         }
-        let Some(obj) = parse(line) else {
-            return false;
-        };
+        fields.reset(line);
+        let obj = parse_record(line, layouts.as_ref().map(|_| &mut fields))?;
+        let sensitive = obj.diagnostic();
+        literal.push(sensitive.then_some(line));
+        if sensitive {
+            protected.push(offset..offset + line.len());
+        } else if let Some(groups) = &mut layouts {
+            groups.add(items.len(), line, &fields);
+        }
+        offset += raw.len() + 1;
         items.push(obj);
     }
-    tables(&items, "", |v| consider("JSONL", v))
+    let table = tables(&items, "", &literal, |v| consider("JSONL", v));
+    let template = layouts.and_then(|m| m.render(s, items.len()));
+    let recognized = table || template.is_some() || !protected.is_empty();
+    if let Some(view) = template {
+        consider("JSONL templates", view);
+    }
+    recognized.then_some(protected)
 }
 
 fn segment(key: &str) -> String {

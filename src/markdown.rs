@@ -19,7 +19,10 @@ pub(super) fn index(map: &mut Index<'_>) -> Result<()> {
     for (event, range) in Parser::new(map.text).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                current = Some((level, range.start));
+                // The parser skips indentation, quote and list markers. Keep
+                // them on the heading's line, outside the preceding section.
+                let start = map.text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                current = Some((level, start));
                 title.clear();
             }
             Event::End(TagEnd::Heading(_)) => {

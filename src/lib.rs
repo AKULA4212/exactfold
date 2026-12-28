@@ -2,6 +2,8 @@
 pub mod aliases;
 pub mod compact;
 mod index;
+pub mod locations;
+mod templates;
 pub mod tokens;
 pub use tokens::count;
 pub mod diff;
@@ -42,6 +44,7 @@ pub mod issues;
 mod markdown;
 pub mod navigation;
 mod patch;
+pub mod position;
 pub mod python;
 pub mod ranges;
 mod rank;
@@ -50,3 +53,4 @@ pub mod repeat;
 #[cfg(feature = "syntax")]
 mod syntax;
 pub mod text;
+mod toolchains;

@@ -48,7 +48,7 @@ fn phrase(tail: &str, needle: &str) -> bool {
     !chars.next().is_some_and(word_char)
 }
 
-fn alert(s: &str, strong: bool) -> Option<usize> {
+pub(crate) fn plain_alert(s: &str, strong: bool) -> Option<usize> {
     let mut base = 0;
     for raw in s.split(|c| !word_char(c)) {
         let start = base;
@@ -106,10 +106,10 @@ fn alert(s: &str, strong: bool) -> Option<usize> {
 }
 
 pub fn critical(s: &str) -> Option<usize> {
-    crate::input::diagnostic_offset(s, |t| alert(t, false))
+    crate::input::diagnostic_offset(s, |t| plain_alert(t, false))
 }
 pub fn severe(s: &str) -> Option<usize> {
-    crate::input::diagnostic_offset(s, |t| alert(t, true))
+    crate::input::diagnostic_offset(s, |t| plain_alert(t, true))
 }
 
 /// A routine transform may not refer a recognized failure to a previous
@@ -354,16 +354,26 @@ pub fn prefixes(s: &str) -> Option<String> {
             .rposition(|c| b"/: \t=|]".contains(c))
             .map_or(0, |p| p + 1);
         let p = &rows[i][..end];
-        if end < 10 || p.trim().chars().count() < 10 {
+        // An SGR parameter can itself contain a colon. Never cut that
+        // sequence or remove styling that applies to the remaining text.
+        let color = p.contains('\x1b');
+        if end < 10
+            || p.trim().chars().count() < 10
+            || (color && !crate::input::color_boundary(rows[i], end))
+        {
             i += 1;
             continue;
         }
         let mut j = i;
         while j < rows.len() && rows[j].starts_with(p) && !protect(rows[j]) {
+            let tail = &rows[j][end..];
+            if color && !(tail.starts_with("\x1b[0m") || tail.starts_with("\x1b[m")) {
+                break;
+            }
             j += 1;
         }
         if j - i < 4 {
-            // Any early stop must be a protected row in the common prefix.
+            // A protected row or a color that can bleed into a later row.
             i = j + 1;
             continue;
         }

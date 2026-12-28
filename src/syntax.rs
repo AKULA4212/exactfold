@@ -29,14 +29,56 @@ struct Frame<'a> {
     start: usize,
     leading: Option<usize>,
     prefix: usize,
+    wraps: bool,
 }
 
-fn attached(n: Node<'_>, s: &str) -> bool {
+// Check once per parent. Documentation comments are extra nodes, not
+// siblings that should detach a single declaration from its wrapper.
+fn wraps(n: Node<'_>) -> bool {
+    match n.kind() {
+        "export_statement" | "template_declaration" | "expression_statement" => true,
+        "lexical_declaration"
+        | "variable_declaration"
+        | "ambient_declaration"
+        | "type_declaration"
+        | "var_declaration"
+        | "var_spec_list"
+        | "const_declaration" => {
+            n.named_child_count() == 1
+                || n.named_children(&mut n.walk())
+                    .filter(|c| !c.is_extra())
+                    .take(2)
+                    .count()
+                    == 1
+        }
+        _ => false,
+    }
+}
+
+fn attached(lang: Language, n: Node<'_>, s: &str) -> bool {
     match n.kind() {
         "attribute_item" | "decorator" => true,
         "line_comment" | "block_comment" | "comment" => {
             let text = &s[n.byte_range()];
-            text.starts_with("///") || text.starts_with("/**") || text.starts_with("--- ")
+            // Doxygen's trailing markers describe the preceding item.
+            if matches!(lang, Language::C | Language::Cpp)
+                && (text.starts_with("///<") || text.starts_with("/**<"))
+            {
+                return false;
+            }
+            if lang == Language::Rust {
+                return text.starts_with("///") && !text.starts_with("////")
+                    || text.starts_with("/**") && !text.starts_with("/***") && text != "/**/";
+            }
+            let doc =
+                text.starts_with("///") || text.starts_with("/**") || text.starts_with("--- ");
+            // A comment at the end of a statement belongs to that line.
+            // Inspect only this node's physical line, once for each doc.
+            if doc && (text.starts_with("///") || text.starts_with("--- ")) {
+                let col = n.start_position().column;
+                return s[n.start_byte() - col..n.start_byte()].trim().is_empty();
+            }
+            doc
         }
         _ => false,
     }
@@ -57,7 +99,72 @@ fn reference(kind: &str) -> bool {
     )
 }
 
-pub(super) fn index(map: &mut Index<'_>, related: bool) -> Result<()> {
+// A standalone call with a block callback often contains the whole test
+// or route. Also handle TypeScript's global augmentation. Neither should
+// change the names or hierarchy that an outline or -s can look up.
+fn extra_scope(n: Node<'_>, start: usize, text: &str) -> Option<Entry> {
+    if n.kind() == "ambient_declaration" && n.children(&mut n.walk()).any(|c| c.kind() == "global")
+    {
+        return Some(Entry {
+            name: "global".into(),
+            kind: "module",
+            start,
+            end: n.end_byte(),
+        });
+    }
+    if n.kind() != "expression_statement" {
+        return None;
+    }
+    let call = n.named_child(0)?;
+    if call.kind() != "call_expression" {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    if !args.named_children(&mut cursor).any(|arg| {
+        matches!(
+            arg.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        ) && arg
+            .child_by_field_name("body")
+            .is_some_and(|body| body.kind() == "statement_block")
+    }) {
+        return None;
+    }
+    let function = call.child_by_field_name("function")?;
+    // In test.each(cases)(name, fn), keep the test as the unit without
+    // including the table values in the receipt.
+    let callee = if function.kind() == "call_expression" {
+        function
+            .child_by_field_name("function")
+            .and_then(|f| value(f, text))
+            .filter(|s| {
+                s.ends_with(".each")
+                    && matches!(s.split('.').next(), Some("it" | "test" | "specify"))
+            })
+    } else {
+        value(function, text)
+    };
+    let callee = callee
+        .filter(|s| {
+            s.len() <= 96
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'$'))
+        })
+        .unwrap_or("(expression)");
+    Some(Entry {
+        name: callee.into(),
+        kind: "call",
+        start,
+        end: n.end_byte(),
+    })
+}
+
+pub(super) fn index(
+    map: &mut Index<'_>,
+    related: bool,
+    focus: Option<(usize, usize)>,
+) -> Result<()> {
     let text = map.text;
     let lang = map.lang;
     let mut parser = Parser::new();
@@ -112,13 +219,34 @@ pub(super) fn index(map: &mut Index<'_>, related: bool) -> Result<()> {
         let mut start = n.start_byte();
         let saved = prefix.len();
         if let Some(parent) = stack.last_mut() {
-            if attached(n, text) {
+            if attached(lang, n, text) {
                 parent.leading.get_or_insert(start);
-            } else if let Some(at) = parent.leading.take() {
+            } else if !n.is_extra()
+                && let Some(at) = parent.leading.take()
+            {
+                // A trailing comment on an attribute must not consume
+                // the pending docs before the actual declaration.
                 start = at;
             }
         }
-        if n.is_named() && !n.is_extra() {
+        // The entire file was parsed and checked above. For one location
+        // only its containing subtrees can contribute names. Still visit the
+        // children of export/declaration wrappers and track leading comments.
+        let relevant = focus.is_none_or(|(a, b)| {
+            start < b && n.end_byte() > a || stack.last().is_some_and(|frame| frame.wraps)
+        });
+        if relevant && n.is_named() && !n.is_extra() {
+            if let Some((a, b)) = focus
+                && start < b
+                && n.end_byte() > a
+                && matches!(
+                    lang,
+                    Language::JavaScript | Language::TypeScript | Language::Tsx
+                )
+                && let Some(entry) = extra_scope(n, start, text)
+            {
+                map.add(entry)?;
+            }
             if related
                 && n.start_byte() < selected_to
                 && reference(kind)
@@ -132,23 +260,11 @@ pub(super) fn index(map: &mut Index<'_>, related: bool) -> Result<()> {
                     let mut end = n.end_byte();
                     // Include export, template, local declaration and decorator wrappers.
                     for frame in stack.iter().rev() {
-                        let p = frame.node;
-                        let wrap = match p.kind() {
-                            "export_statement"
-                            | "template_declaration"
-                            | "expression_statement" => true,
-                            "lexical_declaration"
-                            | "variable_declaration"
-                            | "type_declaration"
-                            | "var_declaration"
-                            | "const_declaration" => p.named_child_count() == 1,
-                            _ => false,
-                        };
-                        if !wrap {
+                        if !frame.wraps {
                             break;
                         }
                         start = frame.start;
-                        end = p.end_byte();
+                        end = frame.node.end_byte();
                     }
                     if !prefix.is_empty() {
                         prefix.push('.');
@@ -165,12 +281,13 @@ pub(super) fn index(map: &mut Index<'_>, related: bool) -> Result<()> {
                 }
             }
         }
-        if cursor.goto_first_child() {
+        if relevant && cursor.goto_first_child() {
             stack.push(Frame {
                 node: n,
                 start,
                 leading: None,
                 prefix: saved,
+                wraps: wraps(n),
             });
             continue;
         }
@@ -246,11 +363,16 @@ fn definition(lang: Language, n: Node<'_>, s: &str, stack: &[Frame<'_>]) -> Opti
             }
             "method_elem" => named("method"),
             "type_spec" | "type_alias" => named("type"),
-            "const_spec" | "var_spec" if stack.len() <= 2 => named(if n.kind() == "const_spec" {
-                "const"
-            } else {
-                "var"
-            }),
+            "const_spec" | "var_spec"
+                if stack.len() <= 2
+                    || matches!(stack,[_,_,list] if list.node.kind()=="var_spec_list") =>
+            {
+                named(if n.kind() == "const_spec" {
+                    "const"
+                } else {
+                    "var"
+                })
+            }
             _ => None,
         },
         Language::JavaScript | Language::TypeScript | Language::Tsx => javascript(n, s, stack),

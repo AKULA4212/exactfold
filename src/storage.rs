@@ -30,6 +30,52 @@ pub fn digest(text: impl AsRef<[u8]>) -> String {
     )
 }
 
+/// Keep the two possible header widths in the same eviction slot.
+/// Neither the source nor the display is duplicated here.
+pub struct Preview {
+    settings: [u8; 17],
+    proofs: [Option<[u8; 32]>; 2],
+}
+
+impl Preview {
+    pub fn new(budget: usize, context: usize, issues: bool) -> Self {
+        let mut settings = [0; 17];
+        settings[0] = u8::from(issues);
+        settings[1..9].copy_from_slice(&(budget as u64).to_le_bytes());
+        settings[9..].copy_from_slice(&(context as u64).to_le_bytes());
+        Self {
+            settings,
+            proofs: [None, None],
+        }
+    }
+
+    fn digest(&self, display: &str, failed: bool) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(self.settings)
+            .chain_update([u8::from(failed)])
+            .chain_update(display.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    pub fn observe(&mut self, display: &str, failed: bool) {
+        self.proofs[usize::from(failed)] = Some(self.digest(display, failed));
+    }
+
+    pub fn confirm(&self, display: &str, failed: bool) -> Result<bool> {
+        let Some(expected) = self.proofs[usize::from(failed)] else {
+            return Ok(false);
+        };
+        // One stale variant must not make an ambiguous preview look
+        // unambiguous. Require every retained variant to match.
+        ensure!(
+            self.digest(display, failed) == expected,
+            "Previous preview has changed. Read the original with exactfold get ID."
+        );
+        Ok(true)
+    }
+}
+
 pub fn unchanged(id: &str) -> String {
     format!("[unchanged · exactfold get {id}]\n")
 }
@@ -141,7 +187,18 @@ pub fn open() -> Result<Connection> {
         "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;",
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch("
+    // A warm database already has the schema. Check for the objects
+    // under the same writer lock used for setup so a concurrent process
+    // cannot race the fallback. No version stamp or additional writes.
+    let ready: bool = tx.query_row(
+        "SELECT count(*) = 10 FROM sqlite_schema WHERE
+            (type='table' AND name IN ('cache','token_counts','languages','track','recent','metrics','previews'))
+            OR (type='trigger' AND name IN ('prune_costs','prune_language','prune_previews'))",
+        [],
+        |row| row.get(0),
+    )?;
+    if !ready {
+        tx.execute_batch("
       CREATE TABLE IF NOT EXISTS cache(ns TEXT,id TEXT,ts REAL,raw BLOB,PRIMARY KEY(ns,id));
       CREATE TABLE IF NOT EXISTS token_counts(ns TEXT,id TEXT,source INTEGER,receipt INTEGER,PRIMARY KEY(ns,id));
       CREATE TRIGGER IF NOT EXISTS prune_costs AFTER DELETE ON cache
@@ -149,10 +206,15 @@ pub fn open() -> Result<Connection> {
       CREATE TABLE IF NOT EXISTS languages(ns TEXT,id TEXT,lang TEXT,PRIMARY KEY(ns,id));
       CREATE TRIGGER IF NOT EXISTS prune_language AFTER DELETE ON cache
       BEGIN DELETE FROM languages WHERE ns=OLD.ns AND id=OLD.id; END;
+      CREATE TABLE IF NOT EXISTS previews(
+        ns TEXT,id TEXT,settings BLOB,proof BLOB,failure BLOB,PRIMARY KEY(ns,id,settings));
+      CREATE TRIGGER IF NOT EXISTS prune_previews AFTER DELETE ON cache
+      BEGIN DELETE FROM previews WHERE ns=OLD.ns AND id=OLD.id; END;
       CREATE TABLE IF NOT EXISTS track(ns TEXT,k TEXT,id TEXT,ts REAL,PRIMARY KEY(ns,k));
       CREATE TABLE IF NOT EXISTS recent(ns TEXT,scope TEXT,ts REAL,hashes BLOB);
       CREATE TABLE IF NOT EXISTS metrics(ns TEXT,mode TEXT,calls INTEGER,src INTEGER,dst INTEGER,PRIMARY KEY(ns,mode));
     ")?;
+    }
     let t = now();
     tx.execute("DELETE FROM cache WHERE ts<?", [t - TTL])?;
     tx.execute("DELETE FROM track WHERE ts<?", [t - TTL])?;
@@ -259,6 +321,7 @@ impl Store<'_> {
             "cache",
             "token_counts",
             "languages",
+            "previews",
             "metrics",
             "recent",
         ] {
@@ -417,6 +480,46 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// Update and evict complete settings groups under the same writer
+    /// lock. One header can fit a longer prefix of a clipped line than
+    /// the other. Dropping just one proof could skip unread characters.
+    pub fn remember_preview(&self, id: &str, preview: Preview) -> Result<()> {
+        let older = self.previews(id, preview.settings)?;
+        self.db.execute(
+            "REPLACE INTO previews VALUES(?,?,?,?,?)",
+            params![
+                self.ns,
+                id,
+                preview.settings,
+                preview.proofs[0].or(older[0]),
+                preview.proofs[1].or(older[1])
+            ],
+        )?;
+        self.db.execute(
+            "DELETE FROM previews WHERE rowid IN (SELECT rowid FROM previews
+             WHERE ns=? AND id=? ORDER BY rowid DESC LIMIT -1 OFFSET 8)",
+            params![self.ns, id],
+        )?;
+        Ok(())
+    }
+
+    fn previews(&self, id: &str, settings: [u8; 17]) -> Result<[Option<[u8; 32]>; 2]> {
+        let proofs = self
+            .db
+            .query_row(
+                "SELECT proof,failure FROM previews WHERE ns=? AND id=? AND settings=?",
+                params![self.ns, id, settings],
+                |r| Ok([r.get(0)?, r.get(1)?]),
+            )
+            .optional()?;
+        Ok(proofs.unwrap_or_default())
+    }
+
+    pub fn load_preview(&self, id: &str, mut requested: Preview) -> Result<Preview> {
+        requested.proofs = self.previews(id, requested.settings)?;
+        Ok(requested)
+    }
+
     pub fn recent(&self, scope: &str) -> Result<Vec<Vec<Fingerprint>>> {
         let mut q = self.db.prepare(
             "SELECT hashes FROM recent WHERE ns=? AND scope=? ORDER BY rowid DESC LIMIT 24",
@@ -472,9 +575,11 @@ impl Store<'_> {
                     | "numbered"
                     | "repeat"
                     | "paths"
+                    | "locations"
                     | "series"
                     | "JSON"
                     | "JSONL"
+                    | "JSONL templates"
             ) {
                 direct += a - b;
             }

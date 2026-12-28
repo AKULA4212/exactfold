@@ -1,6 +1,6 @@
 //! Opt-in local measurements. Only process the supplied stream. Records never
 //! reach the snapshot store, the command runner, or the formatted report.
-use super::cost::PIPE;
+use super::cost::{Continuations, PIPE};
 use anyhow::{Result, ensure};
 use exactfold::{MAX, budget::Options, count, input, render, storage::digest};
 use regex::Regex;
@@ -19,6 +19,7 @@ struct Totals {
     shown: u64,
     pipe: u64,
     restore: u64,
+    after: Continuations,
 }
 
 impl Totals {
@@ -47,6 +48,7 @@ impl Totals {
         json!({
             "view":name,"calls":self.calls,"changed":self.changed,"partial":self.partial,
             "shown":self.shown,"pipe_tokens":self.pipe,"full_restore_tokens":self.restore,
+            "after_preview":self.after.as_json(self.restore),
             "net":net,"net_at_10_percent":self.after_reads(source),
             "break_even_full_restore_percent":rate
         })
@@ -235,6 +237,9 @@ impl Report {
                         ..Default::default()
                     },
                 )?;
+                let after = Continuations::measure(text, &id, case.cap, 2, &capped, restore)?;
+                case.capped.after.add(after);
+                case.large.after.add(after);
                 case.capped.add(&capped, case.pipe, restore);
                 case.large.add(&capped, case.pipe, restore);
             }
@@ -332,6 +337,7 @@ impl Report {
             }
             out.push_str("Partial counts incomplete previews. A lower count does not guarantee that a specific fact is visible.\n");
         }
+        selected.capped.after.describe(&mut out, cap);
         out.push_str("Net subtracts output and modeled pipe tokens. Last column also charges a full get on 10% of changed views.\n");
         out.push_str("Large only assumes sizes are known in advance. Previews omit text. No recent history, tool overhead, caching or replies.\n");
         out

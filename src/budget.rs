@@ -71,6 +71,9 @@ fn header(kept: &[Item], ranked: &Ranking, id: &str, scope: &str, query: bool) -
     if clipped > 0 {
         fields.push(format!("clipped {clipped}"));
     }
+    if ranked.diagnostic_log {
+        return format!("[{} · exactfold get {id}]\n", fields.join(" "));
+    }
     fields.push(format!("exactfold get {id}"));
     format!("[{}]\n", fields.join(" · "))
 }
@@ -144,12 +147,31 @@ fn title(s: &str) -> Option<&str> {
     (!body.is_empty()).then_some(body)
 }
 
-fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) -> Result<String> {
+pub(crate) fn excerpt(
+    rows: &[Row],
+    id: &str,
+    limit: usize,
+    scope: &str,
+    opts: &Options,
+) -> Result<String> {
+    let ranked = rank::rank(rows, opts.terms, opts.context, opts.old.is_some());
+    Ok(ranked_excerpt(rows, id, limit, scope, opts, &ranked)?.0)
+}
+
+// Keep the final selection next to the text. Reconstructing it by parsing
+// labels in tool output would confuse user content with our own markers.
+fn ranked_excerpt(
+    rows: &[Row],
+    id: &str,
+    limit: usize,
+    scope: &str,
+    opts: &Options,
+    ranked: &Ranking,
+) -> Result<(String, Vec<Item>)> {
     let terms = opts.terms;
     let changed = opts.old.is_some();
-    let ranked = rank::rank(rows, terms, opts.context, changed);
     let build = |items: &[Item]| {
-        let mut text = header(items, &ranked, id, scope, !terms.is_empty());
+        let mut text = header(items, ranked, id, scope, !terms.is_empty());
         let mut ordered = items.iter().collect::<Vec<_>>();
         ordered.sort_unstable_by_key(|r| r.index);
         for item in ordered {
@@ -164,7 +186,22 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
     let mut items = Vec::new();
     let mut spent = 0;
     let mut skipped = 0;
+    // The first fragment changes the header too. Charge it once, while
+    // selecting rows, so a nearly full view doesn't lose its final row
+    // when the renderer adds the clipping notice.
+    let clip_cost = if ranked.diagnostic_log {
+        count(" clipped 1")
+    } else {
+        0
+    };
+    let mut first_clip = clip_cost;
+    let tolerance = if ranked.diagnostic_log { 0 } else { 2 };
     let mut messages = ranked.messages;
+    // Keep room for a short outcome, except when even the assertion
+    // operands would be cut. These are preferences, not extra allowances.
+    const OUTCOME: usize = 8;
+    const ASSERTION: usize = 26;
+    let mut pending = messages > 0 && ranked.marks.iter().any(|m| m.footer);
     for &i in &ranked.order {
         let row = &rows[i];
         let mark = ranked.marks[i];
@@ -197,19 +234,19 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
             };
             cap = cap.min(floor.max(target));
         }
+        if mark.footer {
+            pending = false;
+        }
         if messages > 0 && plain.starts_with("E ") {
             // A verbose assertion diff in one failure must not consume
             // the entire budget before the next test can show its cause.
             let left = room.saturating_sub(spent);
             if ranked.messages > 1 && left > 22 * messages {
-                cap = cap.min((left.saturating_sub(14) / messages).max(22));
+                cap = cap.min((left.saturating_sub(OUTCOME + clip_cost) / messages).max(22));
             }
             messages -= 1;
-        }
-        if mark.footer && spent > 0 && ranked.failure_evidence {
-            let left = room.saturating_sub(spent);
-            if left >= 14 && left < cap {
-                cap = left.saturating_sub(4);
+            if pending && messages == 0 {
+                cap = cap.min(left.saturating_sub(OUTCOME + first_clip).max(ASSERTION));
             }
         }
         let long = plain.chars().count() > cap.saturating_mul(8);
@@ -244,13 +281,30 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
                 oversized = true;
             }
         }
-        let cost = count(&text);
-        if !items.is_empty() && spent + cost > room.saturating_add(2) && !changed {
+        let mut cost = count(&text) + usize::from(oversized) * first_clip;
+        if mark.footer && spent > 0 && ranked.failure_evidence && spent + cost > room {
+            let left = room.saturating_sub(spent + first_clip);
+            if left >= OUTCOME {
+                let pivot = plain[..mark.alert.unwrap_or(0).min(plain.len())]
+                    .chars()
+                    .count();
+                let part = fragment(plain, pivot, left.saturating_sub(count(&prefix) + 1));
+                if !part.is_empty() {
+                    text = format!("{prefix}{part}\n");
+                    oversized = true;
+                    cost = count(&text) + first_clip;
+                }
+            }
+        }
+        if !items.is_empty() && spent + cost > room.saturating_add(tolerance) && !changed {
             skipped += 1;
             if skipped >= 16 || room.saturating_sub(spent) < 5 {
                 break;
             }
             continue;
+        }
+        if oversized {
+            first_clip = 0;
         }
         spent += cost;
         let body = &text[prefix.len()..];
@@ -272,7 +326,7 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
     }
     let full = build(&items);
     if count(&full) <= limit {
-        return Ok(full);
+        return Ok((full, items));
     }
     let (mut low, mut high) = (0, items.len().saturating_sub(1));
     while low < high {
@@ -283,7 +337,177 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
             high = n - 1;
         }
     }
-    Ok(build(&items[..low]))
+    items.truncate(low);
+    Ok((build(&items), items))
+}
+
+/// A preview may come from a successful read or from a child that exited
+/// with an error or signal. Their status labels change the space for rows.
+/// Replay both header widths. If both were emitted, only an identical row
+/// in both replies can be treated as known.
+fn confirmed_rows(
+    rows: &[Row],
+    id: &str,
+    limit: usize,
+    context: usize,
+    mut confirm: impl FnMut(&str, bool) -> Result<bool>,
+) -> Result<(Vec<Item>, bool)> {
+    ensure!(limit >= MIN, "Previous budget must be at least {MIN}");
+    let ranking = rank::rank(rows, &[], context, false);
+    let opts = Options {
+        context,
+        structured: false,
+        ..Default::default()
+    };
+    let mut matched: Option<Vec<Item>> = None;
+    let mut failed = false;
+    for label in ["", "exit 1"] {
+        let (display, items) = ranked_excerpt(rows, id, limit, label, &opts, &ranking)?;
+        if !confirm(&display, !label.is_empty())? {
+            continue;
+        }
+        failed |= !label.is_empty();
+        if let Some(known) = &mut matched {
+            let other: std::collections::HashMap<_, _> =
+                items.iter().map(|r| (r.index, r)).collect();
+            known.retain(|r| {
+                other
+                    .get(&r.index)
+                    .is_some_and(|x| x.clipped == r.clipped && x.text == r.text)
+            });
+        } else {
+            matched = Some(items);
+        }
+    }
+    matched.map(|items| (items,failed)).ok_or_else(|| anyhow::anyhow!(
+        "No matching numbered preview. Match the ID, mode, -b and -C settings or read exactfold get {id}"
+    ))
+}
+
+pub(crate) fn covered(
+    rows: &[Row],
+    id: &str,
+    limit: usize,
+    context: usize,
+    confirm: impl FnMut(&str, bool) -> Result<bool>,
+) -> Result<(Vec<bool>, bool)> {
+    let mut present = vec![false; rows.len()];
+    let (items, failed) = confirmed_rows(rows, id, limit, context, confirm)?;
+    for item in items {
+        present[item.index] = !item.clipped;
+    }
+    Ok((present, failed))
+}
+
+/// Called on generated, full-source ordinary previews only. Git and JSON
+/// scopes use other coordinates. The receipt check below is still required.
+pub fn numbered_preview(display: &str) -> bool {
+    display.split_once('\n').is_some_and(|(header, _)| {
+        header
+            .strip_prefix("[preview ")
+            .is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            && !header.contains("JSON --pointer")
+    })
+}
+
+/// Reconstruct only a plain full-source preview. A structured view,
+/// another selector or a changed ranking cannot silently stand in for it.
+/// Reuse complete rows only with a known line ending. A continuation
+/// must follow the exact verified prefix, never a middle fragment.
+pub fn after_preview(
+    s: &str,
+    id: &str,
+    previous: usize,
+    context: usize,
+    limit: Option<usize>,
+    confirm: impl FnMut(&str, bool) -> Result<bool>,
+) -> Result<(String, usize)> {
+    ensure!(
+        previous >= MIN && limit.is_none_or(|n| n >= MIN),
+        "Budget must be at least {MIN}"
+    );
+    let lines = lines(s);
+    let mut rows: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| Row::new((i + 1).to_string(), s))
+        .collect();
+    let opts = Options {
+        context,
+        structured: false,
+        ..Default::default()
+    };
+    let (shown, _) = confirmed_rows(&rows, id, previous, context, confirm)?;
+    let crlf = s.contains('\r')
+        && lines
+            .iter()
+            .all(|l| !l.ends_with('\n') || l.ends_with("\r\n"));
+    let mut missing = vec![true; lines.len()];
+    let mut tails = std::collections::BTreeMap::new();
+    for item in shown {
+        let i = item.index;
+        let (_, body) = item.text.split_once('|').expect("numeric label");
+        let line = lines[i];
+        if !item.clipped {
+            // The preview normalizes every terminator to LF. Preserve mixed
+            // endings and an unterminated final row by sending them again.
+            let exact = body == line
+                || (crlf
+                    && line.ends_with("\r\n")
+                    && line.strip_suffix("\r\n") == body.strip_suffix('\n'));
+            missing[i] = !exact;
+        } else if let Some(prefix) = body.strip_suffix("…\n")
+            && !prefix.starts_with('…')
+            && !line.contains('\x1b')
+            && let Some(suffix) = line.strip_prefix(prefix)
+            && !suffix.is_empty()
+            && crate::tokens::exceeds(prefix, 32)
+            && !crate::text::protect(line)
+        {
+            tails.insert(i, suffix);
+        }
+    }
+    let left = missing.iter().filter(|&&b| b).count();
+    let mut note = String::new();
+    if crlf && left < lines.len() {
+        note.push_str(" · retained rows use CRLF");
+    }
+    if !tails.is_empty() {
+        note.push_str(" · N+| replaces final … on line N");
+    }
+    let mut out = format!("[rest {left}/{}{note}]\n", lines.len());
+    for (a, b) in crate::ranges::spans(&missing, 0) {
+        use std::fmt::Write as _;
+        let mut start = a;
+        for (&i, &suffix) in tails.range(a..b) {
+            crate::ranges::compact(&mut out, &lines, &[(start, i)]);
+            write!(out, "{}+|{suffix}", i + 1).unwrap();
+            start = i + 1;
+            rows[i] = Row::new(format!("{}+", i + 1), suffix);
+        }
+        crate::ranges::compact(&mut out, &lines, &[(start, b)]);
+    }
+    // After a tiny preview, the range labels can cost more than the
+    // retained text. Prefer the literal original if it is no longer.
+    let cap = limit.unwrap_or(usize::MAX);
+    let cost = crate::tokens::within(&out, cap);
+    let full = format!("[full]\n{s}");
+    if let Some(n) = crate::tokens::within(&full, cost.unwrap_or(cap)) {
+        return Ok((full, n));
+    }
+    if let Some(n) = cost {
+        return Ok((out, n));
+    }
+    let remaining: Vec<_> = rows
+        .into_iter()
+        .zip(missing)
+        .filter_map(|(row, keep)| keep.then_some(row))
+        .collect();
+    let scope = format!("after -b {previous} -C {context}{note}");
+    let body = excerpt(&remaining, id, cap, &scope, &opts)?;
+    let n = count(&body);
+    ensure!(n <= cap, "Budget exceeded");
+    Ok((body, n))
 }
 
 pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String> {
@@ -384,6 +608,38 @@ pub fn preview(s: &str, id: &str, limit: usize, opts: Options) -> Result<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exit_and_signal_headers_have_the_same_token_cost_for_all_codes() {
+        let cases = [
+            ("empty", "9999999999999999"),
+            ("error: module absent", "adeb2761ab14383a"),
+            ("error\nnote\nwarning\nerror", "fffffefefffeffef"),
+        ];
+        for (raw, id) in cases {
+            let rows: Vec<_> = raw.lines().map(|s| Row::new("1".into(), s)).collect();
+            let ranking = rank::rank(&rows, &[], 2, false);
+            let clipped = Item {
+                index: 0,
+                text: "1|sample…\n".to_string(),
+                clipped: true,
+                hit: false,
+                alert: true,
+            };
+            for entries in [&[][..], std::slice::from_ref(&clipped)] {
+                let expected = count(&header(entries, &ranking, id, "exit 1", false));
+                for code in 1..=255 {
+                    for label in ["exit", "signal"] {
+                        let scope = format!("{label} {code}");
+                        assert_eq!(
+                            count(&header(entries, &ranking, id, &scope, false)),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn clipped_windows_stay_on_original_boundaries() {
         for s in [

@@ -11,7 +11,7 @@ pub fn without_empty_counts(s: &str) -> Cow<'_, str> {
     }
     static ZERO: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-        r"(?i-u)\b(?:(?:0|no)[ \t]+(?:errors?|failures?|failed|exceptions?|warnings?|timeouts?)",
+        r"(?i-u)\b(?:(?:0|no)[ \t]+(?:errors?|failures?|(?:tests?[ \t]+)?failed|exceptions?|warnings?|timeouts?)",
         r"|(?:errors?|failures?|failed|exceptions?|warnings?|timeouts?)[ \t]*[:=][ \t]*0)\b"
     )).unwrap()
     });
@@ -98,7 +98,7 @@ struct Trace {
     last: Option<usize>,
 }
 
-fn tap_details(lines: &[Cow<'_, str>], i: usize) -> Vec<usize> {
+fn tap_details(lines: &[Cow<'_, str>], i: usize, multiple: bool) -> Vec<usize> {
     let mut hints = vec![i];
     let mut detail = Vec::new();
     for (j, line) in lines.iter().enumerate().skip(i + 1).take(100) {
@@ -128,6 +128,15 @@ fn tap_details(lines: &[Cow<'_, str>], i: usize) -> Vec<usize> {
         if hints.len() >= 8 {
             break;
         }
+    }
+    // When several tests fail, show observed and expected values across
+    // tests before a generic assertion code common to many of them.
+    if multiple
+        && let Some(slot) = hints
+            .iter()
+            .position(|&j| lines[j].trim().starts_with("code:"))
+    {
+        hints[slot..].rotate_left(1);
     }
     hints.extend(detail.into_iter().take(3));
     hints
@@ -253,11 +262,46 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
     order
 }
 
+// Allow one line of explanation before a fully formed source span.
+// A standalone arrow, URL or unqualified "help:" is not a span.
+fn before_span(lines: &[Cow<'_, str>], i: usize) -> bool {
+    let Some(place) = lines.get(i + 1).and_then(|r| r.trim().strip_prefix("--> ")) else {
+        return false;
+    };
+    let mut parts = place.rsplitn(3, ':');
+    for _ in 0..2 {
+        if !parts
+            .next()
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|v| v.is_ascii_digit()))
+        {
+            return false;
+        }
+    }
+    parts.next().is_some_and(|p| !p.trim().is_empty())
+        && lines.get(i + 2).is_some_and(|r| r.trim() == "|")
+        && lines.get(i + 3).and_then(|r| suggested_line(r)).is_some()
+}
+
+fn suggested_line(row: &str) -> Option<&str> {
+    let (label, code) = row.trim().split_once('|')?;
+    let number = label.trim_end();
+    (!code.trim().is_empty()
+        && (number == "LL" || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())))
+    .then_some(number)
+}
+
+fn insertion(row: &str) -> bool {
+    row.trim_start()
+        .strip_prefix('|')
+        .is_some_and(|p| p.trim_start().starts_with('+'))
+}
+
 // A rustc suggestion or a second source location may follow a long
 // explanation. Only use these secondary clues after a diagnostic with a
 // compiler layout, so that a standalone "help:" cannot imply failure.
 fn compiler_followups(lines: &[Cow<'_, str>], order: &mut Vec<usize>) {
     let (mut hints, mut locations, mut details) = (Vec::new(), Vec::new(), Vec::new());
+    let mut alternatives = Vec::new();
     for (i, row) in lines.iter().enumerate() {
         let text = row.trim_start();
         if text.starts_with("error[") || text.starts_with("error: ") {
@@ -276,20 +320,21 @@ fn compiler_followups(lines: &[Cow<'_, str>], order: &mut Vec<usize>) {
                 if t == "|" || t.starts_with("-->") {
                     continue;
                 }
-                if let Some((number, code)) = t.split_once('|')
-                    && !code.trim().is_empty()
-                    && (number.trim_end() == "LL"
-                        || !number.is_empty()
-                            && number.trim_end().bytes().all(|b| b.is_ascii_digit()))
-                {
+                if let Some(number) = suggested_line(t) {
                     details.push(j);
-                    if let Some(next) = lines.get(j + 1)
-                        && next
-                            .trim_start()
-                            .strip_prefix('|')
-                            .is_some_and(|p| p.trim_start().starts_with('+'))
-                    {
+                    if lines.get(j + 1).is_some_and(|r| insertion(r)) {
                         details.push(j + 1);
+                        // One hint can offer several alternatives at the
+                        // same location. Keep a later version only with its
+                        // own marker and never bridge unrelated output.
+                        for pair in (j + 2..lines.len().saturating_sub(1)).step_by(2) {
+                            if suggested_line(&lines[pair]) != Some(number)
+                                || !insertion(&lines[pair + 1])
+                            {
+                                break;
+                            }
+                            alternatives.extend([pair, pair + 1]);
+                        }
                     }
                 }
                 break;
@@ -304,6 +349,34 @@ fn compiler_followups(lines: &[Cow<'_, str>], order: &mut Vec<usize>) {
     for group in [hints, locations, details] {
         order.extend(crate::rank::spread(&group));
     }
+    order.extend(alternatives);
+}
+
+// GNU make prints a recipe's exit status *after* the command's own
+// output. Preserve the adjacent line as a clue. It may belong to another
+// job in a parallel build, so never describe it as a cause.
+fn recipe_failure(text: &str) -> bool {
+    if !text.starts_with("make") && !text.starts_with("gmake") {
+        return false;
+    }
+    let Some((launcher, target)) = text.split_once(": *** [") else {
+        return false;
+    };
+    let Some((name, status)) = target.rsplit_once("] Error ") else {
+        return false;
+    };
+    let Some(level) = launcher.trim_start_matches('g').strip_prefix("make") else {
+        return false;
+    };
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    !name.is_empty()
+        && decimal(status)
+        && !status.starts_with('0')
+        && (level.is_empty()
+            || level
+                .strip_prefix('[')
+                .and_then(|v| v.strip_suffix(']'))
+                .is_some_and(decimal))
 }
 
 /// One set of evidence per failure. Cover different failures before adding
@@ -319,6 +392,8 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
     let mut blocks: Vec<Vec<usize>> = Vec::new();
     let mut compiler = false;
     let mut summaries = Vec::new();
+    let mut multiple_tap = None;
+    let mut go_runs = std::collections::HashMap::new();
     let lines = rows
         .iter()
         .map(|r| crate::input::strip_ansi(&r.text))
@@ -359,9 +434,25 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
             }
         }
         if t.starts_with("not ok ") {
-            blocks.push(tap_details(&lines, i));
+            let multiple = *multiple_tap.get_or_insert_with(|| {
+                lines[i + 1..]
+                    .iter()
+                    .any(|r| r.trim().starts_with("not ok "))
+            });
+            blocks.push(tap_details(&lines, i, multiple));
         } else if t.starts_with("# fail ") || t.starts_with("# tests ") {
             summaries.push(i);
+        } else if let Some(group) = crate::toolchains::group(&lines, i, &mut go_runs) {
+            blocks.push(group);
+        } else if recipe_failure(t) {
+            let mut group = vec![i];
+            if i > 0 {
+                let prior = lines[i - 1].trim();
+                if !prior.is_empty() && !recipe_failure(prior) && prior.len() <= 2048 {
+                    group.push(i - 1);
+                }
+            }
+            blocks.push(group);
         } else if t.starts_with("thread ") && t.contains("panicked at ") {
             let mut group = vec![i];
             let mut message = false;
@@ -389,9 +480,18 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
             // Some macro diagnostics put a note and blank lines before
             // the first location. Never scan past other output or a new
             // diagnostic to attach its address to the current message.
-            let Some((j, at)) = ahead.find(|(_, line)| {
+            let Some((j, at)) = ahead.find(|&(k, line)| {
                 let t = line.trim();
-                !(t.is_empty() || t.starts_with("= note:") || t.starts_with("= help:"))
+                if t.is_empty() || t.starts_with("= note:") || t.starts_with("= help:") {
+                    return false;
+                }
+                k != i + 1
+                    || t.starts_with(['-', '|', '='])
+                    || t.starts_with("error:")
+                    || t.starts_with("error[")
+                    || t.starts_with("warning:")
+                    || t.starts_with("warning[")
+                    || !before_span(&lines, k)
             }) else {
                 continue;
             };
@@ -429,14 +529,23 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
         return order;
     }
     let ids = crate::rank::spread(&(0..blocks.len()).collect::<Vec<_>>());
+    let mut tail: Vec<_> = summaries.into_iter().rev().take(2).collect();
     for depth in 0..blocks.iter().map(Vec::len).max().unwrap_or(0) {
+        // Keep the failure count ahead of a multi-line assertion dump.
+        if depth == 4
+            && let Some(slot) = tail
+                .iter()
+                .position(|&j| lines[j].trim().starts_with("# fail "))
+        {
+            order.push(tail.remove(slot));
+        }
         for &idx in &ids {
             if let Some(&j) = blocks[idx].get(depth) {
                 order.push(j);
             }
         }
     }
-    order.extend(summaries.into_iter().rev().take(2));
+    order.extend(tail);
     if compiler {
         compiler_followups(&lines, &mut order);
     }

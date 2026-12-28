@@ -21,7 +21,7 @@ pub(super) const PIPE: &str = " | exactfold";
     name = "exactfold cost",
     bin_name = "exactfold cost",
     about = "Compare actual view sizes and modeled readback cost without saving the input.",
-    after_help = "The full and capped views are always measured independently of past calls. Add --issues, -q, -L, -s, --pointer, --changes or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
+    after_help = "The full and capped views are always measured independently of past calls. Add --issues, -q, -L, -s, --at, --pointer, --changes or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
 )]
 struct Cost {
     /// Compare these views at this token ceiling, including any retrieval header.
@@ -39,6 +39,14 @@ struct Cost {
     /// Compare a code or document outline.
     #[arg(long, group = "focus", conflicts_with = "demo")]
     outline: bool,
+    /// Compare the definition or Markdown section containing a source location.
+    #[arg(
+        long,
+        group = "focus",
+        value_name = "LINE[:COLUMN]",
+        conflicts_with = "demo"
+    )]
+    at: Option<super::Position>,
     /// Compare selection by definition name or heading.
     #[arg(
         short,
@@ -51,7 +59,7 @@ struct Cost {
     /// Include static same-file references with a definition.
     #[arg(long, requires = "symbol")]
     related: bool,
-    /// Override filename-based language detection for an outline or symbol.
+    /// Override filename-based language detection for --outline, --at or -s.
     #[arg(long, value_enum)]
     lang: Option<Language>,
     /// Compare exact line blocks. Use a larger budget if they do not fit.
@@ -110,6 +118,73 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Extra readback scenario. Always include the command. Do not select
+/// just the wins or assume that a targeted excerpt covers the full input.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Continuations {
+    eligible: u64,
+    full: u64,
+    rest: u64,
+    smaller: u64,
+    larger: u64,
+}
+
+impl Continuations {
+    pub(super) fn measure(
+        source: &str,
+        id: &str,
+        cap: usize,
+        context: usize,
+        preview: &render::View<'_>,
+        restore: usize,
+    ) -> Result<Self> {
+        if preview.mode != "preview" || !budget::numbered_preview(&preview.text) {
+            return Ok(Self::default());
+        }
+        // A dry run saves no receipt. Require a byte match against the
+        // actual first renderer in memory, including the header.
+        let (_, n) = budget::after_preview(source, id, cap, context, None, |candidate, _| {
+            Ok(candidate == preview.text)
+        })
+        .map_err(|_| anyhow::anyhow!("Could not reproduce the plain preview"))?;
+        let mut command = format!("exactfold get {id} --after-preview {cap}");
+        if context != 2 {
+            write!(command, " -C {context}").unwrap();
+        }
+        let cost = n + count(&command);
+        Ok(Self {
+            eligible: 1,
+            full: restore as u64,
+            rest: cost as u64,
+            smaller: u64::from(cost < restore),
+            larger: u64::from(cost > restore),
+        })
+    }
+
+    pub(super) fn add(&mut self, case: Self) {
+        self.eligible += case.eligible;
+        self.full += case.full;
+        self.rest += case.rest;
+        self.smaller += case.smaller;
+        self.larger += case.larger;
+    }
+
+    pub(super) fn as_json(&self, restore: u64) -> serde_json::Value {
+        json!({
+            "eligible":self.eligible,"smaller":self.smaller,"larger":self.larger,
+            "full_tokens":self.full,"remainder_tokens":self.rest,
+            "total_with_fallback":restore-self.full+self.rest
+        })
+    }
+
+    pub(super) fn describe(&self, out: &mut String, cap: usize) {
+        if self.eligible > 0 {
+            writeln!(out,"Plain previews at {cap} ({}) · --after-preview {cap} costs {} tokens vs {} for full get, including commands. Cheaper on {}, costlier on {}.",
+                self.eligible,self.rest,self.full,self.smaller,self.larger).unwrap();
+        }
+    }
+}
+
 struct Measurement {
     name: &'static str,
     mode: &'static str,
@@ -117,6 +192,7 @@ struct Measurement {
     command: usize,
     read: usize,
     net: i64,
+    after: Continuations,
 }
 
 impl Measurement {
@@ -136,6 +212,7 @@ impl Measurement {
             shown,
             command,
             read,
+            after: Continuations::default(),
             net: base as i64 - (command + shown) as i64,
         }
     }
@@ -147,6 +224,7 @@ impl Measurement {
             (self.read > 0 && self.net > 0).then(|| 100. * self.net as f64 / self.read as f64);
         json!({"view":self.name,"mode":self.mode,"shown":self.shown,
             "pipe_tokens":self.command,"full_restore_tokens":self.read,"net":self.net,
+            "after_preview":self.after.as_json(self.read as u64),
             "net_at_10_percent":self.with_one_in_ten(),"break_even_full_restore_percent":rate})
     }
 }
@@ -154,11 +232,14 @@ impl Measurement {
 impl Cost {
     fn focus_args(&self, lang: Option<Language>) -> String {
         let mut flags = PIPE.to_string();
-        if self.outline || !self.symbol.is_empty() {
+        if self.at.is_some() || self.outline || !self.symbol.is_empty() {
             if let Some(l) = lang
                 && l != Language::Python
             {
                 write!(flags, " --lang {}", l.as_str()).unwrap();
+            }
+            if let Some(at) = self.at {
+                write!(flags, " --at {at}").unwrap();
             }
             if self.outline {
                 flags.push_str(" --outline");
@@ -192,8 +273,8 @@ impl Cost {
             budget::MIN
         );
         ensure!(
-            self.lang.is_none() || self.outline || !self.symbol.is_empty(),
-            "--lang requires --outline or -s"
+            self.lang.is_none() || self.at.is_some() || self.outline || !self.symbol.is_empty(),
+            "--lang requires --outline, --at or -s"
         );
         if self.replay {
             let path = self.file.as_deref().expect("required for --replay");
@@ -213,6 +294,7 @@ impl Cost {
         let lang = self.lang.or_else(|| Language::from_path(filename));
         let focused = self.issues
             || self.changes
+            || self.at.is_some()
             || self.lines.is_some()
             || self.outline
             || !self.symbol.is_empty()
@@ -222,7 +304,7 @@ impl Cost {
             file: "-".into(),
             query: self.query.iter().map(|q| text::fold_case(q)).collect(),
             context: self.context,
-            lang: if self.outline || !self.symbol.is_empty() {
+            lang: if self.at.is_some() || self.outline || !self.symbol.is_empty() {
                 lang
             } else {
                 None
@@ -233,6 +315,7 @@ impl Cost {
             pointer: self.pointer.clone(),
             changes: self.changes,
             issues: self.issues,
+            at: self.at,
             lines: self.lines.clone(),
             budget: Some(self.budget),
             ..Default::default()
@@ -266,14 +349,17 @@ impl Cost {
                 ..Default::default()
             },
         )?;
-        rows.push(Measurement::new(
+        let mut cap_row = Measurement::new(
             "capped",
             capped.mode,
             capped.shown,
             base,
             &format!("{PIPE}{cap}"),
             read,
-        ));
+        );
+        let after = Continuations::measure(&source, &id, self.budget, self.context, &capped, read)?;
+        cap_row.after = after;
+        rows.push(cap_row);
         if focused {
             let (mode, shown) =
                 if let Some((mode, display)) = args.targeted(lang, &source, &id, true)? {
@@ -306,7 +392,7 @@ impl Cost {
             return Ok(format!(
                 "{}\n",
                 json!({
-                    "encoding":"o200k_base","source":base,"budget":self.budget,"demo":self.demo,
+                    "encoding":"o200k_base","source":base,"budget":self.budget,"context":self.context,"demo":self.demo,
                     "assumptions":{"recent":false,"pipe_suffix":true,"full_restore_rate":0.1,"include_cost_report":false},
                     "views":rows.iter().map(Measurement::as_json).collect::<Vec<_>>()
                 })
@@ -336,6 +422,7 @@ impl Cost {
             )
             .unwrap();
         }
+        after.describe(&mut out, self.budget);
         out.push_str("Net subtracts output and a modeled pipe. Last column also charges a full get on 10% of changed views.\n");
         out.push_str("Previews and selections can omit content. Excludes this report, caching, tool overhead and replies.\n");
         Ok(out)

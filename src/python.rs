@@ -1,11 +1,12 @@
 //! Same-file navigation. The inspected module is parsed, never executed.
+use crate::navigation::{Entry, Index, fits_index};
 use anyhow::{Result, bail, ensure};
 use ruff_python_ast::{
-    Expr, ExprContext, Stmt,
+    Expr, ExprContext, ModModule, Stmt,
     token::TokenKind,
     visitor::{self, Visitor},
 };
-use ruff_python_parser::{Mode, lexer::lex, parse_module};
+use ruff_python_parser::{Mode, Parsed, lexer::lex, parse_module};
 use ruff_text_size::Ranged;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -17,11 +18,28 @@ pub use crate::navigation::Source;
 #[derive(Default)]
 struct Definitions<'a> {
     path: String,
+    total: usize,
+    overflow: bool,
     entries: Vec<(String, &'a Stmt)>,
+}
+
+impl<'a> Definitions<'a> {
+    fn collect(body: &'a [Stmt]) -> Result<Self> {
+        let mut defs = Self::default();
+        defs.visit_body(body);
+        ensure!(
+            !defs.overflow,
+            "Source too complex to index safely. Use -q or a line range."
+        );
+        Ok(defs)
+    }
 }
 
 impl<'a> Visitor<'a> for Definitions<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if self.overflow {
+            return;
+        }
         let size = self.path.len();
         let name = match stmt {
             Stmt::ClassDef(c) => Some(&c.name),
@@ -29,6 +47,14 @@ impl<'a> Visitor<'a> for Definitions<'a> {
             _ => None,
         };
         if let Some(name) = name {
+            // Bound expansion before cloning qualified names, even on a
+            // large class containing thousands of short methods.
+            let length = size + name.as_str().len();
+            self.total += length;
+            if !fits_index(self.total, self.entries.len(), length) {
+                self.overflow = true;
+                return;
+            }
             self.path.push_str(name.as_str());
             self.entries.push((self.path.clone(), stmt));
             self.path.push('.');
@@ -128,7 +154,7 @@ fn check_depth(s: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn source(s: &str, names: &[String], related: bool) -> Result<Source> {
+fn parse(s: &str) -> Result<Parsed<ModModule>> {
     ensure!(
         !s.as_bytes()
             .windows(2)
@@ -137,7 +163,32 @@ pub fn source(s: &str, names: &[String], related: bool) -> Result<Source> {
         "Use LF or CRLF for Python source"
     );
     check_depth(s)?;
-    let parsed = parse_module(s).map_err(|_| anyhow::anyhow!(INVALID))?;
+    parse_module(s).map_err(|_| anyhow::anyhow!(INVALID))
+}
+
+fn kind(stmt: &Stmt) -> &'static str {
+    if matches!(stmt, Stmt::ClassDef(_)) {
+        "class"
+    } else {
+        "def"
+    }
+}
+
+pub(crate) fn index(map: &mut Index<'_>) -> Result<()> {
+    let parsed = parse(map.text)?;
+    for (name, stmt) in Definitions::collect(&parsed.syntax().body)?.entries {
+        map.add(Entry {
+            name,
+            kind: kind(stmt),
+            start: stmt.start().into(),
+            end: stmt.end().into(),
+        })?;
+    }
+    Ok(())
+}
+
+pub fn source(s: &str, names: &[String], related: bool) -> Result<Source> {
+    let parsed = parse(s)?;
     let tree = parsed.syntax();
     let mut offsets = vec![0];
     offsets.extend(s.match_indices('\n').map(|(i, _)| i + 1));
@@ -146,8 +197,7 @@ pub fn source(s: &str, names: &[String], related: bool) -> Result<Source> {
         let b = offsets.partition_point(|&p| p < usize::from(node.end()));
         (a, b)
     };
-    let mut defs = Definitions::default();
-    defs.visit_body(&tree.body);
+    let defs = Definitions::collect(&tree.body)?;
     let mut out = Source::default();
     let mut selected = HashSet::new();
     let requested: BTreeSet<_> = names.iter().map(String::as_str).collect();
@@ -157,12 +207,7 @@ pub fn source(s: &str, names: &[String], related: bool) -> Result<Source> {
     for (key, stmt) in &defs.entries {
         let (a, b) = span(stmt);
         if names.is_empty() {
-            let kind = if matches!(stmt, Stmt::ClassDef(_)) {
-                "class"
-            } else {
-                "def"
-            };
-            writeln!(out.body, "{a}-{b} {kind} {key}")?;
+            writeln!(out.body, "{a}-{b} {} {key}", kind(stmt))?;
             continue;
         }
         let (prefix, short) = key.rsplit_once('.').unwrap_or(("", key.as_str()));

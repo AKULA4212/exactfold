@@ -360,6 +360,10 @@ pub(super) fn run() -> Result<String> {
         args.lang.is_none() || args.outline || !args.symbol.is_empty(),
         "--lang requires --outline or -s"
     );
+    ensure!(
+        !args.related || !args.symbol.is_empty(),
+        "--related requires -s"
+    );
     ensure!(args.query.iter().all(|q| !q.is_empty()), "empty query");
     for q in &mut args.query {
         *q = text::fold_case(q);

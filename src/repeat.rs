@@ -132,12 +132,15 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
             if end - start <= 6
                 && let Some(anchor) = rows[start..end]
                     .iter()
-                    .map(|x| x.trim())
-                    .find(|x| !x.is_empty())
+                    .map(|x| crate::input::strip_ansi(x))
+                    .find(|x| !x.trim().is_empty())
             {
+                // A shortened hint must not cut an SGR sequence or leave
+                // the following text painted with an unclosed attribute.
+                let mut chars = anchor.trim().chars();
                 marker.push_str(" · ");
-                marker.extend(anchor.chars().take(22));
-                if anchor.chars().count() > 22 {
+                marker.extend(chars.by_ref().take(22));
+                if chars.next().is_some() {
                     marker.push('…');
                 }
             }

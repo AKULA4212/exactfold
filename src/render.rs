@@ -24,7 +24,11 @@ impl<'a> View<'a> {
         if body == original {
             return;
         }
-        let text = format!("[{kind} · exactfold get {id}]\n{body}");
+        let caption = match kind {
+            "locations" => "locations · bare line numbers repeat last path",
+            _ => kind,
+        };
+        let text = format!("[{caption} · exactfold get {id}]\n{body}");
         let limit = self.ceiling.min(self.shown.saturating_sub(1));
         if let Some(n) = crate::tokens::within(&text, limit) {
             self.mode = kind;
@@ -46,12 +50,18 @@ impl<'a> View<'a> {
         self.consider(s, id, "diff", diff::delta(before, s, old, context));
     }
 
-    fn try_aliases(&mut self, s: &str, id: &str, budget: Option<usize>) {
+    fn try_aliases(
+        &mut self,
+        s: &str,
+        id: &str,
+        budget: Option<usize>,
+        literal: &[std::ops::Range<usize>],
+    ) {
         if self.source >= 150
             && self.shown > self.source / 2
             && !s.starts_with("diff --git ")
             && budget.is_none_or(|limit| limit > self.source / 6)
-            && let Some(body) = crate::aliases::phrases(s)
+            && let Some(body) = crate::aliases::except(s, literal)
         {
             self.consider(s, id, "aliases", body);
         }
@@ -139,15 +149,18 @@ pub fn render<'a>(
     } else if a < 100 {
         return best;
     }
+    if let Some(locations) = crate::locations::fold(s) {
+        best.consider(s, id, "locations", locations);
+    }
     if let Some(paths) = compact::paths(s) {
         best.consider(s, id, "paths", paths);
     }
     if s.trim_start().starts_with(['[', '{'])
-        && json::candidates(s, |mode, v| best.consider(s, id, mode, v))
+        && let Some(literal) = json::guarded(s, |mode, v| best.consider(s, id, mode, v))
     {
         // The literal legend also works on nested JSON that cannot be
         // tabulated. Don't apply line-based log transforms to valid JSON.
-        best.try_aliases(s, id, opts.view_budget);
+        best.try_aliases(s, id, opts.view_budget, &literal);
         return best;
     }
     let n = s.bytes().filter(|&b| b == b'\n').count();
@@ -177,7 +190,7 @@ pub fn render<'a>(
             }
         }
     }
-    best.try_aliases(s, id, opts.view_budget);
+    best.try_aliases(s, id, opts.view_budget, &[]);
     best
 }
 
