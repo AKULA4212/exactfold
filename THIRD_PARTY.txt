@@ -1,4 +1,4 @@
-ExactFold 0.5.1 — third-party notices
+ExactFold 0.6.0 — third-party notices
 The following notices refer to the named third-party components only.
 This list also includes build dependencies and alternative license texts.
 See Cargo.lock for pinned sources. The release archive includes the Rust

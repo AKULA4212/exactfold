@@ -40,6 +40,10 @@ def expand_table(text):
     if header.startswith("fixed per row "):
         fixed = json.loads(header.removeprefix("fixed per row "))
         header = next(rows)
+    positions = list(range(1, len(fixed) + 1))
+    if header.startswith("fixed positions (1-based) "):
+        positions = json.loads(header.removeprefix("fixed positions (1-based) "))
+        header = next(rows)
     if header.startswith("Only arrays "):
         header = next(rows)
     columns = json.loads(header.removeprefix("columns "))
@@ -49,7 +53,10 @@ def expand_table(text):
         if isinstance(item, dict):
             output.append(item)
         else:
-            output.append({**fixed, **dict(zip(columns, item, strict=True))})
+            fields = list(zip(columns, item, strict=True))
+            for i, member in zip(positions, fixed.items(), strict=True):
+                fields.insert(i - 1, member)
+            output.append(dict(fields))
     if obj is None:
         return output
     cursor = obj

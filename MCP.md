@@ -34,6 +34,9 @@ Each example is a tool argument object. Supply a relative `path` and at most one
 {"path":"lib.rs","outline":true}
 ```
 ```json
+{"path":"lib.rs","at":"42:7","budget":400}
+```
+```json
 {"path":"lib.rs","symbol":"Store.fetch","budget":650}
 ```
 ```json
@@ -60,6 +63,8 @@ Each example is a tool argument object. Supply a relative `path` and at most one
 
 - No selector returns the full source if it fits. A `preview` is partial.
 - `outline` lists definitions, Markdown headings or Git patch sections with source ranges. `symbol` selects a name, heading or exact path as displayed in a .patch or .diff outline. A patch path selects text inside that file and never opens a second file. Language detection uses the filename. A numbered outline row like `~3|42-55 fn open` refers to source lines 42 through 55.
+- `at` is a string such as `"42"` or `"42:7"`. It asks for the innermost supported definition or Markdown section at that line and optional column. Both count from one. The column counts Unicode scalar values. An ambiguous line can require a column. Outside a definition you can receive `line only`. For a patch, select the path with `symbol`.
+- If the header of a partial selection includes `rest 18:37`, request `"lines":"18:37"` on the same path and pass its previous `rev`. Split a long range into smaller requests if necessary. After a clipped fragment, repeat `at` with a larger budget or read the line directly. The CLI's `--after-preview` requires a local snapshot and is unavailable over MCP.
 - `query` searches for a case-insensitive literal with context. `pointer` selects a compact JSON value. These views and code selections can also produce a marked preview.
 - `issues` selects likely diagnostics and test summaries. It may show a full file or a marked partial preview. The server sees a file and has no process exit status. Check important lines with the same `rev`.
 - `lines` accepts one line (`"42"`), a range (`"42:55"`), or a comma-separated list of up to 64 ranges. Lists produce labeled blocks in source order. Overlapping and adjacent ranges merge. Line endings are preserved.
