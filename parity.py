@@ -42,6 +42,48 @@ class NonemptyCounters:
         return self.base.search(line)
 
 
+def priced_fold(s, previous, salt):
+    """Use the Python interval matcher, author and price every new marker."""
+    lines = ref.lines_of(s)
+    if not 2 <= len(lines) <= ref.MAX_LINES:
+        return None
+
+    def label(a, b):
+        return f"L{a + 1}" if b == a + 1 else f"L{a + 1}:{b}"
+
+    def marker(a, b, source):
+        if source is not None:
+            return f"[{label(a, b)} = {label(source, source + b - a)}]\n"
+        hint = ""
+        if b - a <= 6:
+            example = next((r.strip() for r in lines[a:b] if r.strip()), "")
+            if example:
+                hint = " · " + example[:22] + ("…" if len(example) > 22 else "")
+        return f"[{label(a, b)} identical to recent output{hint}]\n"
+
+    def worthwhile(a, b, source):
+        original = "".join(lines[a:b])
+        minimum = 52 if source is None else 38
+        return (
+            len(original.encode()) >= minimum
+            and ref.count(original) >= ref.count(marker(a, b, source)) + 5
+        )
+
+    ids = ref.fingerprints(lines, salt)
+    parts = []
+    last = 0
+    for a, b, source in ref._repeated_ranges(
+        ids, previous, lines, worthwhile=worthwhile
+    ):
+        parts.extend(lines[last:a])
+        parts.append(marker(a, b, source))
+        last = b
+    if not last:
+        return None
+    parts.extend(lines[last:])
+    return "".join(parts)
+
+
 def as_json(obj):
     return json.loads(json.dumps(obj, default=list))
 
@@ -92,6 +134,11 @@ def main():
                 expected = original(*alternate, **kw)
                 if expected != result:
                     counts["new_zero_counter_policy"] += 1
+                result = expected
+            if name == "fold":
+                expected = priced_fold(*a, **kw)
+                if expected != result:
+                    counts["priced_repeats"] += 1
                 result = expected
             same(result, native, name)
             return iter(result) if name == "json_candidates" else result

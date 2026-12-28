@@ -1,4 +1,84 @@
-# ExactFold 0.4.1 measurements
+# ExactFold 0.5.0 measurements
+
+[Offline comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.0/exactfold-0.5.0-benchmarks.html) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.5.0/measurements-0.5.0.json) · [Reproduce the public checks](benchmarks/README.md) · [Build guide](BUILD.md)
+
+Download the HTML file and open it locally to vary the budget and the cost of follow-up reads. The figures below count `o200k_base` text. They exclude client protocol overhead unless stated, model replies, cached input pricing and subscription limits. A returned excerpt can miss the detail you need.
+
+## Where the savings come from
+
+### Failures in long test logs
+
+We captured output from deliberately failing commands once. Both static executables received the same 42 logs via a child that replayed each input and exited with status 17. The script checked that status, counted the text with Python `tiktoken`, then retrieved the original bytes by ID. The prices below include the `exactfold run … -- ` prefix and the reply, including the status and the recovery header. They exclude the common child command and verification reads.
+
+| Per-log cap | 0.4.1 details | 0.5.0 details | 0.5.0 `--issues` details | 0.4.1 tokens | 0.5.0 tokens | 0.5.0 `--issues` tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| 80 | 149 | 155 | 155 | 3,539 | 3,523 | 3,612 |
+| 160 | 237 | 247 | 247 | 6,706 | 6,733 | 6,560 |
+| 240 | 248 | 260 | 260 | 9,447 | 9,427 | 8,791 |
+| 400 | 258 | 260 | 260 | 15,115 | 15,064 | 11,658 |
+| Uncapped | 260 | 260 | 260 | 110,496 | 110,496 | 21,127 |
+
+The expected details are 260 literal strings, including test names, file locations, values and assertions. A hit can occur anywhere in the body. The 30 development logs contributed 192 checks. The 12 additional cases contributed 68. The separate synthetic cases in the JSON are excluded. The source logs themselves cost 109,490 tokens. Temporary paths and compiler versions can affect counts.
+
+At 400 tokens `--issues` used **22.9% less** than the previous capped run. At 80 it cost slightly more. The ordinary preview also benefits from the new ranking. A perfect score on this list cannot establish that a model would find the cause. At 160, five `--issues` excerpts missed at least one detail. Retrieving the complete log and charging the `get` command for each miss brings that row from 6,560 to 17,649 tokens. This policy assumes you can tell when evidence is missing. Reopening *every* excerpt at 400 would cost 120,834.
+
+### Mixed tool output in session order
+
+Same 6,212 accepted inputs, 4,307,060 original tokens. Each changed response was checked by retrieving the exact bytes. An independent decoder also expanded the new phrase legends back into the original text. The ordinary mode now prices actual repeat references, uses shorter references for single lines and recognizes more repeated fragments. `--issues` was off throughout this comparison.
+
+| Mode | Reply tokens | Reduction | Partial previews | Savings with commands and 10% full reads |
+|---|---:|---:|---:|---:|
+| 0.4.1 ordinary | 4,114,783 | 4.46% | 0 | 1.56% |
+| 0.5.0 ordinary | 4,075,016 | 5.39% | 0 | 2.01% |
+| 0.4.1 `-b 800` | 2,480,255 | 42.41% | 1,558 | 33.54% |
+| 0.5.0 `-b 800` | 2,465,731 | 42.75% | 1,542 | 33.76% |
+| 0.4.1 `-b 400` | 1,629,192 | 62.17% | 2,834 | 52.11% |
+| 0.5.0 `-b 400` | 1,625,782 | 62.25% | 2,808 | 52.15% |
+
+Each pipeline pays the token count of ` | exactfold` plus the flags, including on unchanged outputs. The final column charges another 10% of the total cost of `exactfold get ID` and the entire original for each changed reply. The 0.5.0 ordinary estimate is `1 − (4,075,016 + 18,636 + 0.1 × 1,267,431) / 4,307,060`. Full retrieval on every change would increase the cost by 24.47% over direct reading. Ordinary savings disappear at a modeled full-read rate of 16.8%.
+
+The early group of 3,631 inputs informed development. On the later 2,581 alone, ordinary text reduction rose from 4.36% to 5.19%. Both groups came from one private installation. [Scope and exclusions](#scope-and-exclusions) apply to both releases. No historical commands were executed. Only aggregate counts are public. Use [local replay](benchmarks/README.md#profile-local-outputs-without-writing-a-snapshot) on your own distribution to test independent results without session history.
+
+### Several source locations in one call
+
+The public test reads already saved Python files. Each task includes a top-level function definition and direct calls with the same spelling, with one neighboring line on each side. Adjacent windows merge. The script compares the exact contents with Git blobs and charges command text plus replies. The old version receives the cheaper of separate reads and one enclosing read **for each task**. A new read labels each returned block.
+
+| Project | Tasks | Blocks | Best old cost | 0.5.0 list |
+|---|---:|---:|---:|---:|
+| Requests | 21 | 50 | 1,934 | 1,793 |
+| Flask | 15 | 35 | 1,469 | 1,395 |
+| Click | 61 | 162 | 7,019 | 6,535 |
+| pytest | 241 | 630 | 28,016 | 26,362 |
+| Black | 159 | 451 | 21,554 | 19,927 |
+| Pydantic | 213 | 590 | 28,861 | 26,889 |
+| **Total** | **710** | **1,918** | **88,853** | **82,901** |
+
+The lists cost **6.70% less** in total. They won 660 tasks, tied 18 and cost more on 32. Separate reads alone cost 89,126. Both versions declined the same seven files with 21 candidate tasks. We scanned 273 files and used 143 with eligible windows. Matching names may resolve to different objects. This test assumes you already know the line numbers and have a snapshot. A direct local range command may be cheaper when the file is available.
+
+### Launch time on Linux x86-64
+
+Median and 95th percentile in milliseconds, 180 measured fresh processes per task per binary after five warm-ups. Launch order varied within each round. The filesystem cache may be warm. Both binaries operated on the same 0.5.0 sources or generated 2,500-line log. Small differences can be noise.
+
+| Task | 0.4.1 | 0.5.0 |
+|---|---:|---:|
+| Short text | 0.91 / 1.17 | 0.92 / 1.17 |
+| Count Rust source | 1.02 / 1.29 | 1.01 / 1.31 |
+| Ordinary Rust file view | 2.53 / 2.85 | 2.19 / 2.48 |
+| Select Python function | 3.60 / 4.00 | 3.62 / 4.05 |
+| Log at 400 tokens | 7.35 / 7.93 | 6.92 / 7.54 |
+| Unchanged log | 2.05 / 2.37 | 2.06 / 2.34 |
+| Retrieve entire log | 1.77 / 2.13 | 1.83 / 2.11 |
+
+### Checks for 0.5.0
+
+- 153 native Rust tests, 148 with optional grammars off, 94 Python reference tests and 58 paired CLI checks in the compatibility harness.
+- 49,942 tokenizer comparisons with `tiktoken`, zero mismatches. Under QEMU, 47 ARM64 Rust tests and 126 matching CLI checks across architectures.
+- Independent clean builds produced [identical executable hashes](BUILD.md) on both targets.
+- With Python MCP SDK 1.30.0, 22 of 23 eligible source selections were verified and one file was refused. The serialized tool schema cost 232 tokens, down from 237. With the schema charged once, the new requests and replies cost 5,800 tokens, versus 49,251 for whole files and 4,730 for known line numbers with `sed`.
+
+---
+
+## Earlier measurements for ExactFold 0.4.1
 
 [Reproduce the public checks](benchmarks/README.md) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.4.1/measurements-0.4.1.json) · [Build guide](BUILD.md)
 
