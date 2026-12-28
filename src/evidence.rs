@@ -253,6 +253,59 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
     order
 }
 
+// A rustc suggestion or a second source location may follow a long
+// explanation. Only use these secondary clues after a diagnostic with a
+// compiler layout, so that a standalone "help:" cannot imply failure.
+fn compiler_followups(lines: &[Cow<'_, str>], order: &mut Vec<usize>) {
+    let (mut hints, mut locations, mut details) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, row) in lines.iter().enumerate() {
+        let text = row.trim_start();
+        if text.starts_with("error[") || text.starts_with("error: ") {
+            order.push(i);
+        } else if text
+            .strip_prefix('=')
+            .unwrap_or(text)
+            .trim_start()
+            .starts_with("help:")
+        {
+            hints.push(i);
+            // rustc often puts its proposed replacement after a blank
+            // gutter. Keep the first source row and any insertion marker.
+            for (j, row) in lines.iter().enumerate().skip(i + 1).take(4) {
+                let t = row.trim();
+                if t == "|" || t.starts_with("-->") {
+                    continue;
+                }
+                if let Some((number, code)) = t.split_once('|')
+                    && !code.trim().is_empty()
+                    && (number.trim_end() == "LL"
+                        || !number.is_empty()
+                            && number.trim_end().bytes().all(|b| b.is_ascii_digit()))
+                {
+                    details.push(j);
+                    if let Some(next) = lines.get(j + 1)
+                        && next
+                            .trim_start()
+                            .strip_prefix('|')
+                            .is_some_and(|p| p.trim_start().starts_with('+'))
+                    {
+                        details.push(j + 1);
+                    }
+                }
+                break;
+            }
+        } else if text.starts_with("-->") {
+            locations.push(i);
+            if i > 0 && lines[i - 1].trim_start().starts_with("note:") {
+                details.push(i - 1);
+            }
+        }
+    }
+    for group in [hints, locations, details] {
+        order.extend(crate::rank::spread(&group));
+    }
+}
+
 /// One set of evidence per failure. Cover different failures before adding
 /// context to a single one. The final renderer preserves original line order.
 pub fn priorities(rows: &[Row]) -> Vec<usize> {
@@ -264,6 +317,7 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
     }
     let mut trace: Option<Trace> = None;
     let mut blocks: Vec<Vec<usize>> = Vec::new();
+    let mut compiler = false;
     let mut summaries = Vec::new();
     let lines = rows
         .iter()
@@ -332,10 +386,29 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
             blocks.push(group);
         } else if t.starts_with("error[") || t.starts_with("error: ") {
             let mut ahead = lines.iter().enumerate().skip(i + 1).take(10);
-            if let Some((j, at)) = ahead.next()
-                && at.trim_start().starts_with("-->")
+            // Some macro diagnostics put a note and blank lines before
+            // the first location. Never scan past other output or a new
+            // diagnostic to attach its address to the current message.
+            let Some((j, at)) = ahead.find(|(_, line)| {
+                let t = line.trim();
+                !(t.is_empty() || t.starts_with("= note:") || t.starts_with("= help:"))
+            }) else {
+                continue;
+            };
+            // A crate-level lint may have no source location at all.
+            if at.trim() == "|"
+                && lines
+                    .get(j + 1)
+                    .is_some_and(|s| s.trim_start().starts_with("= help:"))
             {
+                compiler = true;
+                // Queue help with the other suggestions only after all
+                // error headings, including the final build failure.
+                blocks.push(vec![i]);
+            } else if at.trim_start().starts_with("-->") {
+                compiler = true;
                 let mut group = vec![i, j];
+                group.extend((i + 1..j).filter(|&k| !lines[k].trim().is_empty()));
                 for (k, v) in ahead {
                     let v = v.trim();
                     if v.is_empty() || v.starts_with("error") {
@@ -364,6 +437,9 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
         }
     }
     order.extend(summaries.into_iter().rev().take(2));
+    if compiler {
+        compiler_followups(&lines, &mut order);
+    }
     order
 }
 
