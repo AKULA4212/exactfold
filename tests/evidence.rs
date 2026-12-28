@@ -331,3 +331,21 @@ fn pytest_large_messages_share_the_remaining_budget() {
     }
     assert!(out.contains("3 failed"));
 }
+
+#[test]
+fn rustc_suggestions_survive_far_from_the_primary_span() {
+    let noise = "building a dependency\n".repeat(90);
+    let source = format!(
+        "{noise}error[E0308]: mismatched types\n  --> src/a.rs:5:4\n{noise}   = help: pass a string instead\nnote: the parameter is defined here\n  --> src/b.rs:77:9\n{noise}"
+    );
+    let out = preview(&source, 160);
+    for expected in [
+        "error[E0308]: mismatched types",
+        "src/a.rs:5:4",
+        "help: pass a string instead",
+        "src/b.rs:77:9",
+        "note: the parameter is defined here",
+    ] {
+        assert!(out.contains(expected), "{out}");
+    }
+}

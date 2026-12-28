@@ -415,3 +415,15 @@ fn diagnostic_cost_uses_the_same_renderer_and_does_not_leak_the_input() {
     assert_eq!(demo["views"][2]["mode"], "issues");
     assert!(!s.file().exists());
 }
+
+#[test]
+fn rejecting_conflicting_selectors_does_not_require_draining_stdin() {
+    let s = Sandbox::new();
+    // Exceeds a typical Linux pipe buffer. The parser can reject this
+    // pair before consuming the stream, even under heavy scheduling load.
+    s.bad(
+        &["cost", "--issues", "--outline"],
+        &vec![b'x'; 2 * 1024 * 1024],
+    );
+    assert!(!s.file().exists());
+}

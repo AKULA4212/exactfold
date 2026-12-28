@@ -198,3 +198,121 @@ fn a_clean_tap_footer_is_a_summary_and_never_proof_of_failure() {
     let incomplete = noise(100) + "# fail 0\n";
     assert!(dir.ok(&["--issues"], &incomplete).ends_with(&incomplete));
 }
+
+#[test]
+fn rustc_secondary_locations_and_replacements_survive_zero_context() {
+    let dir = Sandbox::new();
+    for number in ["34", "LL"] {
+        let raw = format!(
+            "{}error[E0382]: value was moved\r\n  --> src/convert.rs:18:4\r\n{}   = \x1b[34mhelp:\x1b[0m the value lacks Copy\r\nnote: required by this bound\r\n  --> src/types.rs:4:5\r\n{}help: clone the value here\r\n   |\r\n{number} | emit(value.clone());\r\n   |           ++++++++\r\n{}finished",
+            noise(45),
+            noise(9),
+            noise(14),
+            noise(38)
+        );
+        let id = digest(&raw);
+        let selected = dir.ok(&["--issues", "-C", "0"], &raw);
+        assert!(selected.starts_with("[issues "));
+        for fragment in [
+            "error[E0382]: value was moved\r\n  --> src/convert.rs:18:4\r\n",
+            "   = \x1b[34mhelp:\x1b[0m the value lacks Copy\r\n",
+            "note: required by this bound\r\n  --> src/types.rs:4:5\r\n",
+            "help: clone the value here\r\n",
+            " | emit(value.clone());\r\n   |           ++++++++\r\n",
+        ] {
+            assert!(selected.contains(fragment), "{selected}");
+        }
+        assert!(!selected.contains("worker "));
+        assert_eq!(dir.ok(&["get", &id], ""), raw);
+        let again = dir.ok(&["get", &id, "--issues", "-C", "0"], "");
+        assert_eq!(
+            again.split_once('\n').unwrap().1,
+            selected.split_once('\n').unwrap().1
+        );
+    }
+}
+
+#[test]
+fn unrelated_help_and_arrows_do_not_turn_a_failure_into_an_excerpt() {
+    let dir = Sandbox::new();
+    let raw = format!(
+        "{}help: choose a format\n  --> page 6\n{}unknown result\n{}",
+        noise(32),
+        noise(28),
+        noise(30)
+    );
+    let p = dir.call(
+        "test",
+        &["run", "--issues", "--", "/bin/sh", "-c", "cat; exit 42"],
+        raw.as_bytes(),
+    );
+    assert_eq!(p.status.code(), Some(42));
+    assert_eq!(
+        String::from_utf8(p.stdout).unwrap(),
+        format!("[exit 42 · exactfold get {}]\n{raw}", digest(&raw))
+    );
+}
+
+#[test]
+fn rustc_location_after_an_attribute_note_is_not_lost() {
+    let dir = Sandbox::new();
+    let raw = format!(
+        "{}error: incorrect field type\n\n   = note: use a collection\n\n  --> src/args.rs:42:13\n  |\n42 | field: u8,\n{}done",
+        noise(12),
+        noise(16)
+    );
+    let out = dir.ok(&["--issues", "-C", "0"], &raw);
+    for marker in [
+        "incorrect field type",
+        "= note: use a collection",
+        "--> src/args.rs:42:13",
+        "42 | field: u8,",
+    ] {
+        assert!(out.contains(marker), "{out}");
+    }
+    let unrelated = "error: unable to format\nanother stage\n --> output directory\nhelp: setup\n";
+    let view = dir.ok(
+        &["--issues", "-C", "0"],
+        &format!("{unrelated}{}done", noise(30)),
+    );
+    assert!(view.contains("error: unable to format"));
+    assert!(
+        !view.contains("output directory") && !view.contains("help: setup"),
+        "{view}"
+    );
+}
+
+#[test]
+fn crate_level_advice_can_have_a_gutter_without_a_file_location() {
+    let dir = Sandbox::new();
+    let raw = format!(
+        "{}error: unsupported feature name\n  |\n  = help: choose a positive feature name\n  = help: update the workspace manifest\n{}done",
+        noise(25),
+        noise(40)
+    );
+    let out = dir.ok(&["--issues", "-C", "0"], &raw);
+    for marker in [
+        "unsupported feature name",
+        "choose a positive feature name",
+        "update the workspace manifest",
+    ] {
+        assert!(out.contains(marker), "{out}");
+    }
+    assert!(!out.contains("worker "));
+}
+
+#[test]
+fn build_failure_summary_precedes_optional_crate_suggestions() {
+    let dir = Sandbox::new();
+    let mut raw = (0..10)
+        .map(|k| format!("error: unsupported feature name in package {k}\n |\n = help: choose a different alias for option {k} in the manifest\n\n"))
+        .collect::<String>();
+    raw.push_str("error: could not compile the workspace due to 10 previous errors\n");
+    let out = dir.ok(&["--issues", "-b", "200"], &raw);
+    assert!(count(&out) <= 200);
+    assert_eq!(out.matches("error: unsupported feature name").count(), 10);
+    assert!(
+        out.contains("error: could not compile the workspace due to 10 previous errors"),
+        "{out}"
+    );
+}
