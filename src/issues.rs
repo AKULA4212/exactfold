@@ -80,12 +80,17 @@ fn select(lines: &[&str], failed: bool) -> Option<Evidence> {
             )).unwrap()
         });
         for i in (1..lines.len()).rev() {
-            if !selected[i]
-                && selected[i.saturating_sub(2)..i].contains(&true)
-                && DETAIL.is_match(strip_ansi(lines[i]).trim_start())
-            {
-                selected[i] = true;
+            if selected[i] || !selected[i.saturating_sub(2)..i].contains(&true) {
+                continue;
             }
+            let plain = strip_ansi(lines[i]);
+            let text = plain.trim_start();
+            // The compiler parser already keeps qualified spans. An
+            // unrelated line between an alert and an arrow breaks the link.
+            if text.starts_with("-->") && !selected[i - 1] && !lines[i - 1].trim().is_empty() {
+                continue;
+            }
+            selected[i] = DETAIL.is_match(text);
         }
     }
     for i in tap(lines)

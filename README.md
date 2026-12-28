@@ -30,7 +30,7 @@ seq 1 800 | sed '400s/.*/changed/' | exactfold -k example
 
 The first command saves the baseline and prints a short receipt. Its tokens are separate from the 63 above. The example uses generated data. Try `exactfold get @example 398:402` for the changed line and its neighbors or `exactfold get 436ae9782c812a87 400:400` for the old line. Plain `get ID` returns the exact bytes while the snapshot is retained.
 
-**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.5.0/exactfold-0.5.0-demo.html) and open it locally, or run these after installation.
+**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-demo.html) and open it locally, or run these after installation.
 
 ```bash
 exactfold cost --demo
@@ -41,7 +41,7 @@ Choose a cap in the report, then move the slider to see how often you can reopen
 
 ## Install
 
-Download a [0.5.0 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.5.0). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
+Download a [0.5.1 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.5.1). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
 
 ```bash
 (
@@ -51,8 +51,8 @@ Download a [0.5.0 release archive and checksums](https://github.com/AKULA4212/ex
     *) echo "Use a source build on this architecture." >&2; exit 1 ;;
   esac
   cd "$(mktemp -d)"
-  base=https://github.com/AKULA4212/exactfold/releases/download/v0.5.0
-  name=exactfold-0.5.0-linux-$arch
+  base=https://github.com/AKULA4212/exactfold/releases/download/v0.5.1
+  name=exactfold-0.5.1-linux-$arch
   curl -fsSLO "$base/$name.tar.gz"
   curl -fsSLO "$base/SHA256SUMS"
   sha256sum --check --strict --ignore-missing SHA256SUMS
@@ -62,10 +62,10 @@ Download a [0.5.0 release archive and checksums](https://github.com/AKULA4212/ex
 )
 ```
 
-Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.5.0`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
+Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.5.1`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.5.0/install.sh" --rollback
+bash "$HOME/.local/share/exactfold/releases/0.5.1/install.sh" --rollback
 ```
 
 On a first install, rollback removes only the launcher. Versioned files remain. The executable also runs directly from the extracted archive.
@@ -77,7 +77,7 @@ To build **from source**, use `cargo build --release --locked` with current stab
 The archive includes [tour.sh](tour.sh). After installation run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.5.0/tour.sh"
+bash "$HOME/.local/share/exactfold/releases/0.5.1/tour.sh"
 ```
 
 To test the extracted binary without installing it, use `bash tour.sh ./exactfold` in the extracted directory. The tour needs Bash 4.4+, GNU coreutils, grep, sed and cmp. It works offline in a private temporary directory and creates its own examples. It leaves the active snapshot history alone.
@@ -118,6 +118,8 @@ The second command is an example follow-up. Substitute line numbers from your lo
 For existing logs use `exactfold --issues -b 400 build.log` or `exactfold pack --issues -b 600 build.log tests.log` for one shared cap. Compare token costs without saving a snapshot with `exactfold cost --issues build.log`.
 
 `exactfold -L 5,22:28,55 build.log` selects lines from a file. Lists take up to 64 one-based, inclusive ranges. They are sorted, labeled and merged where overlapping or adjacent. The entire list fails if any line is missing or the result exceeds the cap. A single `exactfold get ID 5` returns the raw line without a label.
+
+For Rust compiler failures, 0.5.1 keeps secondary locations, distant `help:` messages and suggested edits when they fit. Try `exactfold run --issues -C 0 -- cargo check` for less surrounding text. A tight cap can omit suggestions. [Compare the saved compiler reports](BENCHMARKS.md#rust-compiler-reports).
 
 ### Navigate a source tree or a patch
 
@@ -171,16 +173,16 @@ Replace `ID` with the printed ID and use names you saved earlier for `@before` a
 
 ## What counts as a saving?
 
-On 6,212 local tool results, ordinary 0.5.0 returned **39,767 fewer tokens** than 0.4.1. Compared with reading everything directly, savings were **2.01%** after modeling pipeline commands and a full read of 10% of changed views. With `-b 400` the estimate rose to **52.15%**, with 2,808 partial previews. Reopening every changed view in full cost more than reading the inputs directly.
+On 6,212 local tool results, ordinary 0.5.1 returned **39,767 fewer tokens** than 0.4.1. Compared with reading everything directly, savings were **2.01%** after modeling pipeline commands and a full read of 10% of changed views. With `-b 400` the estimate rose to **52.15%**, with 2,808 partial previews. Reopening every changed view in full cost more than reading the inputs directly.
 
-| Check on the same inputs | 0.4.1 | 0.5.0 |
+| Check on the same inputs | 0.4.1 | 0.5.1 |
 |---|---:|---:|
 | Ordinary tokens returned from 4,307,060 | 4,114,783 | 4,075,016 |
 | Visible details across 42 failure logs at 240 tokens each | 248/260 | 260/260 |
-| Same logs at 400, including command prefixes, using `--issues` in 0.5.0 | 15,115 | 11,658 |
+| Same logs at 400, including command prefixes, using `--issues` in 0.5.1 | 15,102 | 11,647 |
 | Several ranges per read, 710 tasks across six projects | 88,853 | 82,901 |
 
-[Download the interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.0/exactfold-0.5.0-benchmarks.html) · [Methods and limitations](BENCHMARKS.md) · [Reproduce the public checks](benchmarks/README.md). Open the downloaded HTML locally to choose a cap, readback policy and language. These measurements count `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
+[Download the interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-benchmarks.html) · [Methods and limitations](BENCHMARKS.md) · [Reproduce the public checks](benchmarks/README.md). Open the downloaded HTML locally to choose a cap, readback policy and language. These measurements count `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
 
 - Ordinary views must save at least 36 tokens and 10% including their header. Candidates include runs, numeric templates, shared paths, JSON tables and short legends for repeated phrases. A legend maps each symbol to a JSON-quoted string. The original remains retrievable.
 - `-b N` explicitly permits a partial preview, minimum 80 tokens including the header. Each pack has a shared cap. Search results and symbol selections are also subsets. A missing line in a preview proves nothing about the original.

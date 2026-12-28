@@ -2,15 +2,15 @@
 
 These checks count text that a person or agent would actually receive, including the recovery header. Every shortened view must fit its requested budget when counted by independent Python `tiktoken`. Each one is read back by ID and compared byte for byte with the input. A missing fact is a miss even when the file can be recovered. An unchanged raw output needs no snapshot.
 
-## Compare 0.4.1 with 0.5.0
+## Compare 0.4.1 with 0.5.1
 
-Run from the root of a trusted v0.5.0 checkout. Use absolute paths to the two static executables. Python is only needed for the benchmarks. The first tokenizer call may download the vocabulary. The [release tables](../BENCHMARKS.md) and [aggregate JSON](https://github.com/AKULA4212/exactfold/blob/v0.5.0/measurements-0.5.0.json) include both the wins and the cases where a shorter view cost more overall.
+Run from the root of a trusted v0.5.1 checkout. Use absolute paths to the two static executables. Python is only needed for the benchmarks. The first tokenizer call may download the vocabulary. The [release tables](../BENCHMARKS.md) and [aggregate JSON](https://github.com/AKULA4212/exactfold/blob/v0.5.1/measurements-0.5.1.json) include both the wins and the cases where a shorter view cost more overall.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install tiktoken==0.14.0 pytest==9.2.0
 old=/path/to/exactfold-0.4.1
-new=/path/to/exactfold-0.5.0
+new=/path/to/exactfold-0.5.1
 .venv/bin/python benchmarks/diagnostics.py "$old" "$new" > diagnostics.json
 .venv/bin/python benchmarks/timing.py "$old" "$new" --repeats 180 > timing.json
 ```
@@ -18,6 +18,50 @@ new=/path/to/exactfold-0.5.0
 `diagnostics.py` generates and executes small failing programs and tests in temporary directories, including controlled mutations of this repository’s Python tests. The full run used Linux, Python 3.11.16, rustc 1.100.1, GCC 16.2.1 as `cc`, Clang 23.1.4, GNU Make 4.4.1 and Node 26.10.0. Missing optional compilers or runners reduce coverage. Check the reported case counts. Tool versions, temporary paths and terminal settings can change costs.
 
 For each cap and mode, add the `commands` and `additional` counters. The release used 30 + 12 captured failures and scored 192 + 68 predeclared literal details. `synthetic` is reported separately. Every replay uses the same captured bytes with exit 17. `first` charges the wrapper prefix and reply. `after_miss` also charges a full retrieval on each log that missed any checked detail. `after_every_excerpt` charges every shortened reply. The script checks real recoveries even when the cost model omits them. The JSON contains aggregates only.
+
+### Rust compiler reports
+
+The [results](../BENCHMARKS.md#rust-compiler-reports) compare the two `--issues` implementations. Use a third executable, `prior`, for 0.5.0 in this check. `compiler_reports.py` reads regular `.stderr` Git blobs at HEAD without executing code from the projects. It checks every error heading, primary or secondary `-->` location and `help:` row against its original line number and full text. It also checks adjacent error/location pairs and a narrow class of one-line edits with a plus marker. Repeated text on another line cannot compensate for a missing row.
+
+Run in Bash with Git and the Python environment above. The input lists in [the JSON](https://github.com/AKULA4212/exactfold/blob/v0.5.1/measurements-0.5.1.json) also record the resolved commits. Each group can be run on its own.
+
+```bash
+prior=/path/to/exactfold-0.5.0
+reports=$(mktemp -d)
+fetch_report_tree() {
+  git clone --quiet --depth 1 --no-checkout --branch "$2" "https://github.com/$1.git" "$reports/${1#*/}"
+}
+fetch_report_tree serde-rs/serde v1.0.230
+fetch_report_tree dtolnay/thiserror 2.0.27
+fetch_report_tree dtolnay/async-trait 0.1.95
+fetch_report_tree dtolnay/trybuild 1.0.128
+fetch_report_tree tokio-rs/axum axum-v0.8.9
+fetch_report_tree tokio-rs/tokio tokio-1.55.1
+fetch_report_tree rust-lang/futures-rs 0.3.34
+fetch_report_tree clap-rs/clap v4.6.10
+fetch_report_tree JelteF/derive_more v2.1.1
+fetch_report_tree taiki-e/pin-project v1.2.0
+fetch_report_tree dtolnay/syn 3.0.12
+fetch_report_tree diesel-rs/diesel v2.4.1
+.venv/bin/python benchmarks/compiler_reports.py "$prior" "$new" \
+  "$reports"/{serde,thiserror,async-trait,trybuild,axum,tokio,futures-rs,clap,derive_more,pin-project,syn,diesel} > projects.json
+
+git init -q "$reports/rust-clippy"
+rev=e91efe6702c60319634a7b0537c716d10a53e178
+git -C "$reports/rust-clippy" fetch -q --depth 1 https://github.com/rust-lang/rust-clippy.git "$rev"
+git -C "$reports/rust-clippy" update-ref HEAD "$rev"
+.venv/bin/python benchmarks/compiler_reports.py "$prior" "$new" "$reports/rust-clippy" > clippy.json
+
+fetch_report_tree google/zerocopy v0.8.66
+fetch_report_tree TedDriggs/darling v0.24.1
+fetch_report_tree taiki-e/pin-project-lite v0.2.19
+fetch_report_tree tokio-rs/tracing tracing-0.1.45
+fetch_report_tree jonasbb/serde_with v3.25.0
+.venv/bin/python benchmarks/compiler_reports.py "$prior" "$new" \
+  "$reports"/{zerocopy,darling,pin-project-lite,tracing,serde_with} > fresh.json
+```
+
+`old` and `new` denote the ordinary capped wrappers. `old_issues` and `issues` add the diagnostic selector. `issues_c0` requests zero neighboring lines in the new version. `first` counts the prefix and returned text. `after_miss` also charges one complete retrieval on a missing error or location. `after_miss_or_help` does the same if any checked error, location or suggestion is missing. Both policies assume you can detect omissions. The scores exclude the constant replay command and verification reads. Every actual replay returned exit 17 and every original was checked by ID. The release JSON contains all group totals and the two 400-token diagnostic rows per project.
 
 ### Follow up on several source locations
 
@@ -44,14 +88,14 @@ Use two absolute paths to compiled Linux binaries. Run these commands from the c
 python3 -m venv .venv
 .venv/bin/python -m pip install tiktoken==0.14.0
 old=/path/to/exactfold-0.4.1
-new=/path/to/exactfold-0.5.0
+new=/path/to/exactfold-0.5.1
 .venv/bin/python benchmarks/failures.py "$old" "$new" --budgets 80,120,240,400
 .venv/bin/python benchmarks/patches.py "$old" "$new"
 ```
 
 `failures.py` runs its own deliberately failing fixtures in a temporary directory. Install `rustc`, `cc` and `node` for all six command cases. It prints the actual number run. `--json` includes the missing fact names. `patches.py` needs Git and only reads the chosen history or creates temporary repositories. It does not execute programs from the measured checkout. Use a trusted local repository and avoid sensitive material.
 
-Most historical tables below compare 0.3.0 with 0.4.0. Use the tagged binaries in a matching checkout to repeat a specific release comparison. See [0.5.0 results](../BENCHMARKS.md) for updated measurements.
+Most historical tables below compare 0.3.0 with 0.4.0. Use the tagged binaries in a matching checkout to repeat a specific release comparison. See [0.5.1 results](../BENCHMARKS.md) for updated measurements.
 
 ## Failures among passing tests
 
@@ -191,7 +235,7 @@ Run this only in a clean checkout. The client starts a local stdio reader and in
 
 For each script the Python AST supplies an independent list of named functions and methods spanning 5–80 lines. The script selects the middle entry after sorting by span length. One file containing simulated credentials was refused. All 22 returned selections had the expected source range and full function text. The Python SDK negotiated protocol 2025-11-25. Separate Rust integration tests send 2026-07-28 requests.
 
-| Workflow for 22 verified definitions in 0.5.0 | Text tokens |
+| Workflow for 22 verified definitions in 0.5.1 | Text tokens |
 |---|---:|
 | `cat FILE` plus full source | 49,251 |
 | `exactfold_read` with a known symbol, schema charged once | 5,800 |
@@ -402,7 +446,7 @@ Open the generated file locally. Choose English or Russian and move the readback
 Unpack a trusted, verified release for your architecture. Give the script a previous executable and the directory that contains the new installer.
 
 ```sh
-python3 tests/upgrade.py "$old" /path/to/exactfold-0.5.0-linux-x86_64
+python3 tests/upgrade.py "$old" /path/to/exactfold-0.5.1-linux-x86_64
 ```
 
 This creates temporary home and runtime directories, saves a multiline UTF-8 snapshot with CRLF and no trailing newline, upgrades, checks that both versions can read each other's snapshots after rollback and verifies session separation. The test does not change the active launcher.

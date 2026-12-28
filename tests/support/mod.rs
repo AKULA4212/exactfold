@@ -40,10 +40,15 @@ impl Sandbox {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        if !input.is_empty() {
-            child.stdin.take().unwrap().write_all(input).unwrap();
+        let sent = child.stdin.take().unwrap().write_all(input);
+        let output = child.wait_with_output().unwrap();
+        // Invalid arguments can be rejected before the parent finishes
+        // writing. Only the expected CLI rejection can close this pipe early.
+        if let Err(error) = sent {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
         }
-        child.wait_with_output().unwrap()
+        output
     }
     pub fn ok(&self, args: &[&str], s: &str) -> String {
         let p = self.call("test", args, s.as_bytes());

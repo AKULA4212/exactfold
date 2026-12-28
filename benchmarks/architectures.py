@@ -46,7 +46,7 @@ def exercise(home: Path, commands):
         calls += 1
         return trials[0][0]
 
-    assert verify("--version").strip() == b"0.5.0"
+    assert verify("--version").strip() == b"0.5.1"
     verify("cost", "--demo", "--sweep", "--json")
     verify("cost", "--demo", "--sweep", "--html")
     verify("cost", "--sweep", "-b", "521", "--json", raw=b"some text\n")
@@ -75,6 +75,18 @@ def exercise(home: Path, commands):
         "run", "--issues", "--", "/bin/sh", "-c", "cat; exit 17", raw=trace, status=17
     )
     assert b"exit 17" in failure and b"actual: 7" in failure
+    rustc = (
+        b"building lib\n" * 50
+        + b"error[E0382]: moved input\n --> src/test.rs:34:2\n"
+        + b"    | details\n" * 10
+        + b"    = help: clone the input\nnote: defined here\n --> src/type.rs:12:8\n"
+        + b"help: add a clone\n   |\n34 | print(input.clone())\n   |            ++++++++\n"
+        + b"building lib\n" * 50
+    )
+    selected = verify("--issues", "-C", "0", raw=rustc)
+    assert b"src/type.rs:12:8" in selected and b"print(input.clone())" in selected
+    assert b"clone the input" in verify("-b", "180", raw=rustc)
+    assert verify("get", hashlib.sha256(rustc).hexdigest()[:16]) == rustc
     (home / "build.log").write_bytes(trace)
     verify(
         "pack", "--issues", "-b", "320", "build.log", "-", raw=trace + b"fatal stop\n"
