@@ -132,6 +132,18 @@ pub(super) fn fragment(text: &str, pivot: usize, limit: usize) -> String {
     best
 }
 
+// Pytest can pad every test name with several dozen underscores. Under
+// pressure, retain the literal title and mark both missing edges, just as
+// for any other fragment. Avoid ANSI and any ambiguous title boundary.
+fn title(s: &str) -> Option<&str> {
+    if !s.starts_with("___") || !s.ends_with("___") || s.contains('\x1b') {
+        return None;
+    }
+    let body = s.trim_matches('_');
+    let body = body.strip_prefix(' ')?.strip_suffix(' ')?;
+    (!body.is_empty()).then_some(body)
+}
+
 fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) -> Result<String> {
     let terms = opts.terms;
     let changed = opts.old.is_some();
@@ -152,6 +164,7 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
     let mut items = Vec::new();
     let mut spent = 0;
     let mut skipped = 0;
+    let mut messages = ranked.messages;
     for &i in &ranked.order {
         let row = &rows[i];
         let mark = ranked.marks[i];
@@ -184,6 +197,15 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
             };
             cap = cap.min(floor.max(target));
         }
+        if messages > 0 && plain.starts_with("E ") {
+            // A verbose assertion diff in one failure must not consume
+            // the entire budget before the next test can show its cause.
+            let left = room.saturating_sub(spent);
+            if ranked.messages > 1 && left > 22 * messages {
+                cap = cap.min((left.saturating_sub(14) / messages).max(22));
+            }
+            messages -= 1;
+        }
         if mark.footer && spent > 0 && ranked.failure_evidence {
             let left = room.saturating_sub(spent);
             if left >= 14 && left < cap {
@@ -196,7 +218,7 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
         } else {
             format!("{prefix}{plain}\n")
         };
-        let oversized = long || crate::tokens::exceeds(&text, cap);
+        let mut oversized = long || crate::tokens::exceeds(&text, cap);
         if oversized {
             let pivot = if let Some(other) = row.mate
                 && terms.is_empty()
@@ -211,6 +233,16 @@ fn excerpt(rows: &[Row], id: &str, limit: usize, scope: &str, opts: &Options) ->
                 continue;
             }
             text = format!("{prefix}{part}\n");
+        }
+        if !oversized
+            && ranked.messages >= 2
+            && let Some(title) = title(plain)
+        {
+            let shorter = format!("{prefix}…{title}…\n");
+            if count(&shorter) + 1 < count(&text) {
+                text = shorter;
+                oversized = true;
+            }
         }
         let cost = count(&text);
         if !items.is_empty() && spent + cost > room.saturating_add(2) && !changed {

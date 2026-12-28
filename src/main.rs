@@ -18,7 +18,7 @@ mod cost;
 mod mcp;
 mod pack;
 mod project;
-mod ranges;
+use exactfold::ranges;
 mod reader;
 mod recall;
 mod replay;
@@ -29,7 +29,7 @@ mod runner;
     name = "exactfold",
     disable_version_flag = true,
     about = "Local, token-counted views with byte-exact recall",
-    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--sweep] [--json|--html] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [FIRST:LAST] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
+    override_usage = "exactfold [OPTIONS] [FILE|-]\n       exactfold run [OPTIONS] -- COMMAND [ARG]...\n       exactfold pack [--delta|--issues|-q TEXT|--outline|-s NAME] [-b N] FILE...\n       exactfold mcp --root PATH\n       exactfold cost [-b N] [--sweep] [--json|--html] [--demo|--replay FILE|FILE|-]\n       exactfold save [-k KEY] [FILE|-]\n       exactfold recent [--limit N] [--json]\n       exactfold find TEXT [-b N] [--offset N]\n       exactfold get ID|last|@KEY [N|FIRST:LAST,...] [--chars A:B] [OPTIONS]\n       exactfold stats [--all] [--json]\n       exactfold doctor [--json] | purge | init",
     after_help = "Read UTF-8 input from a file or stdin. Use -b to request a partial preview. Search results are excerpts. Snapshots are scoped by EXACTFOLD_SESSION or CODEX_THREAD_ID. Omit sensitive data. The o200k_base vocabulary is embedded. Try exactfold run --help."
 )]
 struct Args {
@@ -39,7 +39,10 @@ struct Args {
     /// Literal match, case insensitive. Repeat for OR.
     #[arg(short = 'q', value_name = "TEXT", group = "mode")]
     query: Vec<String>,
-    /// Context lines for literal matches and previews. Maximum context for diffs.
+    /// Excerpt likely diagnostics and test summaries. -b permits a partial preview.
+    #[arg(long, group = "mode")]
+    issues: bool,
+    /// Context lines for literal matches, --issues and previews. Maximum context for diffs.
     #[arg(short = 'C', default_value_t = 2, value_name = "N")]
     context: usize,
     /// Save a starting point and print only a receipt.
@@ -54,6 +57,9 @@ struct Args {
     /// Explicitly allow a partial preview, including its header. Minimum 80.
     #[arg(short, long, value_name = "N")]
     budget: Option<usize>,
+    /// Select exact line blocks, e.g. 3,8:12,55. The entire result must fit the cap.
+    #[arg(short = 'L', long, group = "mode", value_name = "LIST")]
+    lines: Option<String>,
     /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
     #[arg(long, group = "mode", value_name = "PATH")]
     pointer: Option<String>,
@@ -88,7 +94,8 @@ struct Args {
     file: String,
     #[arg(value_name = "ID")]
     id: Option<String>,
-    #[arg(value_name = "FIRST:LAST")]
+    /// A single range or a comma-separated list of up to 64 line ranges.
+    #[arg(value_name = "LINES")]
     range: Option<String>,
     /// Exact 1-based Unicode scalar range for get, across the snapshot or within one selected line.
     #[arg(long, value_name = "A:B")]
@@ -194,7 +201,9 @@ impl Args {
             cmd == "stats" || !self.all && !self.json,
             "--all and --json require stats"
         );
-        let view_mode = self.changes
+        let view_mode = self.issues
+            || self.changes
+            || self.lines.is_some()
             || self.pointer.is_some()
             || self.against.is_some()
             || !self.query.is_empty()
@@ -205,6 +214,7 @@ impl Args {
             get == self.id.is_some()
                 && self.id.as_deref().is_none_or(valid_ref)
                 && ((self.range.is_none() && self.chars.is_none()) || get && !view_mode)
+                && (self.chars.is_none() || self.range.as_ref().is_none_or(|r| !r.contains(',')))
                 && (data || !view_mode)
                 && (data && !get || !write_mode)
                 && (self.lang.is_none() || self.outline || !self.symbol.is_empty())
@@ -224,6 +234,29 @@ impl Args {
         id: &str,
         header: bool,
     ) -> Result<Option<(&'static str, String)>> {
+        if self.issues {
+            return exactfold::issues::render(s, id, self.context, self.budget, header, None)
+                .map(Some);
+        }
+        let list = self
+            .lines
+            .as_ref()
+            .or_else(|| self.range.as_ref().filter(|r| r.contains(',')));
+        if let Some(spec) = list {
+            let prefix = if header {
+                format!("[lines · exactfold get {id}]\n")
+            } else {
+                String::new()
+            };
+            let out = ranges::selected(s, spec, prefix)?;
+            if let Some(limit) = self.budget {
+                ensure!(
+                    exactfold::tokens::within(&out, limit).is_some(),
+                    "Exact line selection exceeds budget. Narrow the ranges or raise the budget."
+                );
+            }
+            return Ok(Some(("lines", out)));
+        }
         if self.changes {
             return render::git_changes(s, id, self.budget).map(Some);
         }
@@ -260,7 +293,7 @@ impl Args {
         if let Some(interval) = &self.chars {
             let input = match &self.range {
                 Some(r) => {
-                    let (a, b) = ranges::endpoints(r)?;
+                    let (a, b) = ranges::interval(r)?;
                     ensure!(a == b, "Use a single line N:N with --chars, or omit N:N");
                     ranges::exact(&raw, r, true)?
                 }
@@ -291,7 +324,7 @@ impl Args {
         let (s, first) = if let Some(interval) = &self.range {
             // Legacy line ranges with a high endpoint past EOF stop at
             // the last available line. Only strict --chars rejects overshoot.
-            let (first, last) = ranges::endpoints(interval)?;
+            let (first, last) = ranges::interval(interval)?;
             let mut rows = raw.split_inclusive('\n');
             let start = rows.by_ref().take(first - 1).map(str::len).sum::<usize>();
             ensure!(start < raw.len(), "Range outside snapshot");
@@ -345,7 +378,13 @@ impl Args {
     fn view(&self, s: String) -> Result<String> {
         // The text can disambiguate stdin (a Git patch or a Python module).
         // Validate and render explicit selectors before opening the store.
-        if self.changes || self.outline || !self.symbol.is_empty() || self.pointer.is_some() {
+        if self.issues
+            || self.changes
+            || self.lines.is_some()
+            || self.outline
+            || !self.symbol.is_empty()
+            || self.pointer.is_some()
+        {
             let lang = if self.changes {
                 Some(Language::Diff)
             } else {

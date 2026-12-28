@@ -38,10 +38,12 @@ impl<'a> Row<'a> {
 }
 pub mod budget;
 mod evidence;
+pub mod issues;
 mod markdown;
 pub mod navigation;
 mod patch;
 pub mod python;
+pub mod ranges;
 mod rank;
 pub mod render;
 pub mod repeat;

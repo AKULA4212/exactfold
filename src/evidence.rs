@@ -1,7 +1,6 @@
 //! Prefer concrete failure evidence in opt-in previews. The planner emits
 //! only indices into the original rows. It never writes a diagnosis.
 use crate::Row;
-use aho_corasick::AhoCorasick;
 use regex::Regex;
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -37,46 +36,59 @@ pub fn extra_failure(s: &str) -> Option<usize> {
     crate::input::diagnostic_offset(s, extra_plain)
 }
 
-fn extra_plain(s: &str) -> Option<usize> {
-    // Check phrases, not isolated words like "file" or "missing".
-    static RX: LazyLock<AhoCorasick> = LazyLock::new(|| {
-        AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build([
-                "command not found",
-                "no such file or directory",
-                "undefined reference to",
-                "undefined symbol:",
-                "undefined symbols for architecture",
-                "could not resolve host",
-                "connection refused",
-                "connection reset by peer",
-                "no space left on device",
-                "read-only file system",
-                "too many open files",
-                "out of memory",
-                "not enough memory",
-                "segmentation fault",
-                "killed by signal",
-                "stack overflow",
-                "panicked at ",
-                "cannot find module",
-                "cannot find package",
-                "cannot import name",
-                "cannot open shared object",
-                "не найден файл",
-                "не удается найти",
-                "нет места на диске",
-                "Не найден файл",
-                "Не удается найти",
-                "Нет места на диске",
-            ])
-            .unwrap()
-    });
-    if s.trim_start().starts_with("not ok ") {
-        return Some(s.len() - s.trim_start().len());
+// Match the fixed phrases without allocating an automaton on each CLI
+// launch. The first match supplies the byte length in the upper six bits.
+mod phrases {
+    include!(concat!(env!("OUT_DIR"), "/diagnostics.rs"));
+
+    pub(super) fn find(s: &str) -> Option<usize> {
+        let mut state = 0usize;
+        for (i, b) in s.bytes().enumerate() {
+            let cell = NEXT[state][CLASS[b as usize] as usize] as usize;
+            if cell >= 1024 {
+                return Some(i + 1 - (cell >> 10));
+            }
+            state = cell;
+        }
+        None
     }
-    RX.find(s).map(|m| m.start())
+}
+
+fn starts(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|word| word.eq_ignore_ascii_case(prefix))
+}
+
+fn extra_plain(s: &str) -> Option<usize> {
+    // Additional launcher formats which don't necessarily contain a word
+    // such as "error". A zero exit or a clean TAP counter isn't a failure.
+    static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i-u)^(?:(?:npm|pnpm|yarn) err!|make(?:\[\d+\])?: \*\*\*",
+            r"|caused by:|abort trap:|uncaught |# fail [1-9]\d*\b",
+            r"|(?:process )?(?:exited with code|finished with exit code) -?[1-9]\d*\b)"
+        ))
+        .unwrap()
+    });
+    let line = s.trim_start();
+    // Avoid compiling the anchored regex for unrelated, one-shot input.
+    let candidate = match line.as_bytes().first().map(u8::to_ascii_lowercase) {
+        Some(b'n') => starts(line, "npm "),
+        Some(b'p') => starts(line, "pnpm ") || starts(line, "process "),
+        Some(b'y') => starts(line, "yarn "),
+        Some(b'm') => starts(line, "make"),
+        Some(b'c') => starts(line, "caused "),
+        Some(b'a') => starts(line, "abort "),
+        Some(b'u') => starts(line, "uncaught "),
+        Some(b'#') => starts(line, "# fail "),
+        Some(b'e') => starts(line, "exited "),
+        Some(b'f') => starts(line, "finished "),
+        _ => false,
+    };
+    if line.starts_with("not ok ") || candidate && FAILURE.is_match(line) {
+        return Some(s.len() - line.len());
+    }
+    phrases::find(s)
 }
 
 #[derive(Default)]
@@ -131,6 +143,8 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
     }
     let mut names = Vec::new();
     let mut positions = Vec::new();
+    let mut nested = Vec::new();
+    let mut first_location = true;
     let mut messages = Vec::new();
     let mut tests = Vec::new();
     let mut outcome = None;
@@ -151,6 +165,7 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
             details = matches!(section, "FAILURES" | "ERRORS");
             capture = false;
             first_error = true;
+            first_location = true;
         } else if summary {
             if (t.starts_with("FAILED ") || t.starts_with("ERROR "))
                 && (t.contains("::") || t.contains(".py"))
@@ -162,6 +177,7 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
                 tests.push(i);
                 capture = false;
                 first_error = true;
+                first_location = true;
             } else if t.starts_with("---") && t.contains("Captured ") {
                 capture = true;
             } else if !capture {
@@ -176,7 +192,15 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
                             !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
                         })
                 {
-                    positions.push(i);
+                    // An imported library can add dozens of stack frames to
+                    // just one failed test. Get a location for each failure
+                    // before spending the rest of the cap on those frames.
+                    if first_location {
+                        positions.push(i);
+                        first_location = false;
+                    } else {
+                        nested.push(i);
+                    }
                 }
             }
         }
@@ -192,28 +216,40 @@ fn pytest(lines: &[Cow<'_, str>]) -> Vec<usize> {
         order.extend(spread(&tests));
         order.extend(outcome);
         order.extend(spread(&positions));
+        order.extend(spread(&nested));
         return order;
     }
+    // A clipped final line may omit the filename or actual value. If we
+    // have a complete set of test headings, messages and locations, prefer
+    // these original rows. Some short tracebacks already name the tests.
+    let truncated = names.len() > 1
+        && tests.len() == names.len()
+        && messages.len() == tests.len()
+        && positions.len() == tests.len()
+        && names.iter().any(|&i| lines[i].trim_end().ends_with("..."));
+    let short = !positions.is_empty() && positions.iter().all(|&i| lines[i].contains(": in "));
     // A long repeated assertion dump can crowd out every other failure.
-    // In short traceback mode, source locations already include the test
-    // names. Prefer those and the first exception rows to the repeated dump.
-    if !positions.is_empty()
+    let verbose = short
         && !messages.is_empty()
-        && positions.iter().all(|&i| lines[i].contains(": in "))
         && names
             .iter()
-            .any(|&i| lines[i].chars().take(141).count() > 140)
-    {
+            .any(|&i| lines[i].chars().take(141).count() > 140);
+    if truncated || verbose {
         let mut order = spread(&positions);
         order.extend(spread(&messages));
         order.extend(outcome);
+        if !short {
+            order.extend(spread(&tests));
+        }
         order.extend(spread(&names));
+        order.extend(spread(&nested));
         return order;
     }
     let mut order = spread(&names);
     order.extend(outcome);
     order.extend(spread(&positions));
     order.extend(spread(&messages));
+    order.extend(spread(&nested));
     order
 }
 
@@ -329,4 +365,70 @@ pub fn priorities(rows: &[Row]) -> Vec<usize> {
     }
     order.extend(summaries.into_iter().rev().take(2));
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    include!(concat!(env!("OUT_DIR"), "/diagnostic_phrases.rs"));
+
+    #[test]
+    fn embedded_diagnostic_table_matches_the_runtime_search() {
+        let reference = aho_corasick::AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(TERMS)
+            .unwrap();
+        let check = |s: &str| {
+            let at = phrases::find(s);
+            assert_eq!(at, reference.find(s).map(|m| m.start()), "{s:?}");
+            if let Some(i) = at {
+                assert!(s.is_char_boundary(i));
+            }
+        };
+        for term in TERMS {
+            for other in TERMS {
+                let s = format!("α 📚 {} {}", term.to_ascii_uppercase(), other);
+                check(&s);
+                let mut cut = term.len() / 2;
+                while !term.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                check(&format!("👋{}{}", &term[..cut], other));
+            }
+        }
+        check("Привет! Завершено. ❤️");
+        check("");
+    }
+
+    #[test]
+    fn launchers_match_at_the_start_and_clean_counters_do_not() {
+        for s in [
+            "npm ERR! missing input",
+            "PNPM err! bad config",
+            "Yarn ERR! no route",
+            "Caused by: Runtime",
+            "abort trap: 6",
+            "Uncaught exit",
+            "MAKE[12]: *** [x]",
+            "make: ***",
+            "Process finished with exit code 127",
+            "exited with code -2",
+            "finished with exit code 1",
+            "# fail 17",
+            "not ok 2 - bad",
+        ] {
+            assert_eq!(extra_failure(&format!(" \t{s}")), Some(2), "{s}");
+        }
+        for s in [
+            "# fail 0",
+            "exited with code 0",
+            "PROCESS exited with code 0",
+            "make something",
+            "npm install",
+            "not okay",
+            "sample: uncaught exception",
+        ] {
+            assert_eq!(extra_failure(s), None, "{s}");
+        }
+    }
 }
