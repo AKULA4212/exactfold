@@ -1,41 +1,64 @@
-# ExactFold 0.5.0 measurements
+# ExactFold 0.5.1 measurements
 
-[Offline comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.0/exactfold-0.5.0-benchmarks.html) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.5.0/measurements-0.5.0.json) · [Reproduce the public checks](benchmarks/README.md) · [Build guide](BUILD.md)
+[Offline comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-benchmarks.html) · [Aggregate data](https://github.com/AKULA4212/exactfold/blob/v0.5.1/measurements-0.5.1.json) · [Reproduce the public checks](benchmarks/README.md) · [Build guide](BUILD.md)
 
 Download the HTML file and open it locally to vary the budget and the cost of follow-up reads. The figures below count `o200k_base` text. They exclude client protocol overhead unless stated, model replies, cached input pricing and subscription limits. A returned excerpt can miss the detail you need.
 
 ## Where the savings come from
 
+### Rust compiler reports
+
+**What changed since [0.5.0](https://github.com/AKULA4212/exactfold/blob/v0.5.0/BENCHMARKS.md).** Rust can print the compiler’s advice many lines after an error. When a report has the corresponding compiler layout, ExactFold now prioritizes secondary locations, `help:` messages, and the first proposed source line with its insertion marker. A note or blank lines before the first location no longer break that association.
+
+We compared `exactfold run --issues -b 400` on the same saved `.stderr` files. A checked row only counts when its entire text appears at the original line number. An error is a matching error heading. Locations include secondary `-->` rows. Complete means every checked error, location and help line in one report was visible. It does not imply that every note, code fragment or fix was visible.
+
+| Sample | Release | Errors | Locations | Help | Complete | First tokens | With a full read on a miss |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Ten projects | 0.5.0 | 1,489/1,621 | 1,335/2,567 | 107/967 | 459/633 | 121,095 | 406,456 |
+| Ten projects | 0.5.1 | 1,495/1,621 | 1,500/2,567 | 391/967 | 558/633 | 129,513 | 355,188 |
+| Rust Clippy | 0.5.0 | 12,094/14,463 | 5,827/14,225 | 1,178/7,155 | 518/1,281 | 420,198 | 1,511,736 |
+| Rust Clippy | 0.5.1 | 12,094/14,463 | 6,107/14,225 | 2,089/7,155 | 746/1,281 | 430,887 | 1,399,292 |
+| Five new projects | 0.5.0 | 835/1,067 | 591/1,459 | 18/498 | 125/195 | 49,374 | 170,848 |
+| Five new projects | 0.5.1 | 835/1,067 | 621/1,459 | 58/498 | 146/195 | 50,626 | 163,295 |
+
+The 633 reports from ten projects helped develop the change. Two more repositories in that scan had no matching files. The Clippy check exposed a layout with advice and no location. Five of its 1,286 snapshots had no matching error and were excluded. We then ran the final code on 195 additional reports from five other projects. Those reports were kept separate during development.
+
+At 400 tokens, at least one newly visible row appeared in 510 reports. At least one formerly visible row disappeared in 46. These groups can overlap. The new version retained every previously visible error heading and adjacent error/location pair in this test. Across the three samples, complete reports rose from **1,102 to 1,450 of 2,109**. On the five new projects the first replies were 2.5% larger. The modeled cost with full retrieval on each miss fell by 4.4%, but still exceeded reading those original files directly (142,781 tokens).
+
+Without a cap, `--issues` retained the checked rows in all 2,109 reports in these samples. For shorter views, try `--issues -C 0`. Removing neighbors can omit useful details too. On the five new projects without a cap, the zero-context version retained all checked rows in 192 of 195 reports. At 400 tokens it is possible to miss even the whole proposed edit. In that sample the benchmark found 0 of 21 complete single-line insertion examples at the default context setting.
+
+The benchmark replayed stored bytes with exit 17. It did not build the external projects or measure how often a model fixed a bug. Costs include the command prefix, output and any modeled `get` with its full response. The final column assumes an observer knows when a row is missing. This is a stress test of readback cost. [Reproduce the compiler check](benchmarks/README.md#rust-compiler-reports) or open the compiler tab in the [offline report](https://github.com/AKULA4212/exactfold/releases/download/v0.5.1/exactfold-0.5.1-benchmarks.html).
+
 ### Failures in long test logs
 
 We captured output from deliberately failing commands once. Both static executables received the same 42 logs via a child that replayed each input and exited with status 17. The script checked that status, counted the text with Python `tiktoken`, then retrieved the original bytes by ID. The prices below include the `exactfold run … -- ` prefix and the reply, including the status and the recovery header. They exclude the common child command and verification reads.
 
-| Per-log cap | 0.4.1 details | 0.5.0 details | 0.5.0 `--issues` details | 0.4.1 tokens | 0.5.0 tokens | 0.5.0 `--issues` tokens |
+| Per-log cap | 0.4.1 details | 0.5.1 details | 0.5.1 `--issues` details | 0.4.1 tokens | 0.5.1 tokens | 0.5.1 `--issues` tokens |
 |---|---:|---:|---:|---:|---:|---:|
-| 80 | 149 | 155 | 155 | 3,539 | 3,523 | 3,612 |
-| 160 | 237 | 247 | 247 | 6,706 | 6,733 | 6,560 |
-| 240 | 248 | 260 | 260 | 9,447 | 9,427 | 8,791 |
-| 400 | 258 | 260 | 260 | 15,115 | 15,064 | 11,658 |
-| Uncapped | 260 | 260 | 260 | 110,496 | 110,496 | 21,127 |
+| 80 | 147 | 153 | 153 | 3,500 | 3,494 | 3,583 |
+| 160 | 238 | 247 | 247 | 6,672 | 6,714 | 6,539 |
+| 240 | 248 | 260 | 260 | 9,506 | 9,476 | 8,792 |
+| 400 | 258 | 260 | 260 | 15,102 | 15,037 | 11,647 |
+| Uncapped | 260 | 260 | 260 | 110,499 | 110,499 | 21,126 |
 
-The expected details are 260 literal strings, including test names, file locations, values and assertions. A hit can occur anywhere in the body. The 30 development logs contributed 192 checks. The 12 additional cases contributed 68. The separate synthetic cases in the JSON are excluded. The source logs themselves cost 109,490 tokens. Temporary paths and compiler versions can affect counts.
+The expected details are 260 literal strings, including test names, file locations, values and assertions. A hit can occur anywhere in the body. The 30 development logs contributed 192 checks. The 12 additional cases contributed 68. The separate synthetic cases in the JSON are excluded. The source logs themselves cost 109,497 tokens. Temporary paths and compiler versions can affect counts.
 
-At 400 tokens `--issues` used **22.9% less** than the previous capped run. At 80 it cost slightly more. The ordinary preview also benefits from the new ranking. A perfect score on this list cannot establish that a model would find the cause. At 160, five `--issues` excerpts missed at least one detail. Retrieving the complete log and charging the `get` command for each miss brings that row from 6,560 to 17,649 tokens. This policy assumes you can tell when evidence is missing. Reopening *every* excerpt at 400 would cost 120,834.
+At 400 tokens `--issues` used **22.9% less** than the capped 0.4.1 run. At 80 it cost slightly more. The ordinary preview also benefits from the new ranking. A perfect score on this list cannot establish that a model would find the cause. At 160, five `--issues` excerpts missed at least one detail. Retrieving the complete log and charging the `get` command for each miss brings that row from 6,539 to 17,622 tokens. This policy assumes you can tell when evidence is missing. Reopening *every* excerpt at 400 would cost 120,826.
 
 ### Mixed tool output in session order
 
-Same 6,212 accepted inputs, 4,307,060 original tokens. Each changed response was checked by retrieving the exact bytes. An independent decoder also expanded the new phrase legends back into the original text. The ordinary mode now prices actual repeat references, uses shorter references for single lines and recognizes more repeated fragments. `--issues` was off throughout this comparison.
+Same 6,212 accepted inputs, 4,307,060 original tokens. Each changed response was checked by retrieving the exact bytes. An independent decoder also expanded the new phrase legends back into the original text. Since 0.5.0 the ordinary mode prices actual repeat references, uses shorter references for single lines and recognizes more repeated fragments. `--issues` was off throughout this comparison.
 
 | Mode | Reply tokens | Reduction | Partial previews | Savings with commands and 10% full reads |
 |---|---:|---:|---:|---:|
 | 0.4.1 ordinary | 4,114,783 | 4.46% | 0 | 1.56% |
-| 0.5.0 ordinary | 4,075,016 | 5.39% | 0 | 2.01% |
+| 0.5.1 ordinary | 4,075,016 | 5.39% | 0 | 2.01% |
 | 0.4.1 `-b 800` | 2,480,255 | 42.41% | 1,558 | 33.54% |
-| 0.5.0 `-b 800` | 2,465,731 | 42.75% | 1,542 | 33.76% |
+| 0.5.1 `-b 800` | 2,465,731 | 42.75% | 1,542 | 33.76% |
 | 0.4.1 `-b 400` | 1,629,192 | 62.17% | 2,834 | 52.11% |
-| 0.5.0 `-b 400` | 1,625,782 | 62.25% | 2,808 | 52.15% |
+| 0.5.1 `-b 400` | 1,625,782 | 62.25% | 2,808 | 52.15% |
 
-Each pipeline pays the token count of ` | exactfold` plus the flags, including on unchanged outputs. The final column charges another 10% of the total cost of `exactfold get ID` and the entire original for each changed reply. The 0.5.0 ordinary estimate is `1 − (4,075,016 + 18,636 + 0.1 × 1,267,431) / 4,307,060`. Full retrieval on every change would increase the cost by 24.47% over direct reading. Ordinary savings disappear at a modeled full-read rate of 16.8%.
+Each pipeline pays the token count of ` | exactfold` plus the flags, including on unchanged outputs. The final column charges another 10% of the total cost of `exactfold get ID` and the entire original for each changed reply. The 0.5.1 ordinary estimate is `1 − (4,075,016 + 18,636 + 0.1 × 1,267,431) / 4,307,060`. Full retrieval on every change would increase the cost by 24.47% over direct reading. Ordinary savings disappear at a modeled full-read rate of 16.8%.
 
 The early group of 3,631 inputs informed development. On the later 2,581 alone, ordinary text reduction rose from 4.36% to 5.19%. Both groups came from one private installation. [Scope and exclusions](#scope-and-exclusions) apply to both releases. No historical commands were executed. Only aggregate counts are public. Use [local replay](benchmarks/README.md#profile-local-outputs-without-writing-a-snapshot) on your own distribution to test independent results without session history.
 
@@ -43,7 +66,7 @@ The early group of 3,631 inputs informed development. On the later 2,581 alone, 
 
 The public test reads already saved Python files. Each task includes a top-level function definition and direct calls with the same spelling, with one neighboring line on each side. Adjacent windows merge. The script compares the exact contents with Git blobs and charges command text plus replies. The old version receives the cheaper of separate reads and one enclosing read **for each task**. A new read labels each returned block.
 
-| Project | Tasks | Blocks | Best old cost | 0.5.0 list |
+| Project | Tasks | Blocks | Best old cost | 0.5.1 list |
 |---|---:|---:|---:|---:|
 | Requests | 21 | 50 | 1,934 | 1,793 |
 | Flask | 15 | 35 | 1,469 | 1,395 |
@@ -57,22 +80,22 @@ The lists cost **6.70% less** in total. They won 660 tasks, tied 18 and cost mor
 
 ### Launch time on Linux x86-64
 
-Median and 95th percentile in milliseconds, 180 measured fresh processes per task per binary after five warm-ups. Launch order varied within each round. The filesystem cache may be warm. Both binaries operated on the same 0.5.0 sources or generated 2,500-line log. Small differences can be noise.
+Median and 95th percentile in milliseconds, 180 measured fresh processes per task per binary after five warm-ups. Launch order varied within each round. The filesystem cache may be warm. Both binaries operated on the same 0.5.1 sources or generated 2,500-line log. Small differences can be noise.
 
-| Task | 0.4.1 | 0.5.0 |
+| Task | 0.4.1 | 0.5.1 |
 |---|---:|---:|
-| Short text | 0.91 / 1.17 | 0.92 / 1.17 |
-| Count Rust source | 1.02 / 1.29 | 1.01 / 1.31 |
-| Ordinary Rust file view | 2.53 / 2.85 | 2.19 / 2.48 |
-| Select Python function | 3.60 / 4.00 | 3.62 / 4.05 |
-| Log at 400 tokens | 7.35 / 7.93 | 6.92 / 7.54 |
-| Unchanged log | 2.05 / 2.37 | 2.06 / 2.34 |
-| Retrieve entire log | 1.77 / 2.13 | 1.83 / 2.11 |
+| Short text | 1.03 / 1.31 | 1.10 / 1.38 |
+| Count Rust source | 1.12 / 1.41 | 1.27 / 1.55 |
+| Ordinary Rust file view | 2.85 / 3.51 | 2.59 / 3.32 |
+| Select Python function | 4.27 / 5.07 | 4.49 / 5.16 |
+| Log at 400 tokens | 8.36 / 9.61 | 8.20 / 9.15 |
+| Unchanged log | 2.45 / 2.95 | 2.54 / 3.08 |
+| Retrieve entire log | 2.10 / 2.46 | 2.16 / 2.60 |
 
-### Checks for 0.5.0
+### Checks for 0.5.1
 
-- 153 native Rust tests, 148 with optional grammars off, 94 Python reference tests and 58 paired CLI checks in the compatibility harness.
-- 49,942 tokenizer comparisons with `tiktoken`, zero mismatches. Under QEMU, 47 ARM64 Rust tests and 126 matching CLI checks across architectures.
+- 160 native Rust tests, 155 with optional grammars off, 94 Python reference tests and 58 paired CLI checks in the compatibility harness.
+- 49,942 tokenizer comparisons with `tiktoken`, zero mismatches. Under QEMU, 48 ARM64 Rust tests and 129 matching CLI checks across architectures.
 - Independent clean builds produced [identical executable hashes](BUILD.md) on both targets.
 - With Python MCP SDK 1.30.0, 22 of 23 eligible source selections were verified and one file was refused. The serialized tool schema cost 232 tokens, down from 237. With the schema charged once, the new requests and replies cost 5,800 tokens, versus 49,251 for whole files and 4,730 for known line numbers with `sed`.
 
