@@ -1,7 +1,7 @@
 //! Only lines previously displayed verbatim may serve as evidence of a repeat.
+use crate::ranges::span;
 use crate::{Row, lines, rank::summaries, storage::Fingerprint, text::protect};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 const MAX_LINES: usize = 2400;
 fn fingerprint(line: &str, salt: &[u8]) -> Fingerprint {
@@ -78,6 +78,7 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
     let mut i = 0;
     let mut last = 0;
     let mut out = String::new();
+    let mut marker = String::new();
     while i < n {
         if protected[i] {
             i += 1;
@@ -110,13 +111,43 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
         let stop = i + len;
         let edge = usize::from(source.is_none() && (len >= 8 || i == 0 && stop == n));
         let (start, end) = (i + edge, stop.saturating_sub(edge));
-        if start >= end
-            || rows[start..end]
-                .iter()
-                .map(|x| x.chars().count())
-                .sum::<usize>()
-                < if source.is_none() { 105 } else { 76 }
-        {
+        if start >= end {
+            i += 1;
+            continue;
+        }
+        let bytes = rows[start..end].iter().map(|x| x.len()).sum::<usize>();
+        if bytes < if source.is_none() { 52 } else { 38 } {
+            i += 1;
+            continue;
+        }
+        marker.clear();
+        marker.push('[');
+        span(&mut marker, start, end);
+        if let Some(j) = source {
+            marker.push_str(" = ");
+            span(&mut marker, j, j + end - start);
+            marker.push_str("]\n");
+        } else {
+            marker.push_str(" identical to recent output");
+            if end - start <= 6
+                && let Some(anchor) = rows[start..end]
+                    .iter()
+                    .map(|x| x.trim())
+                    .find(|x| !x.is_empty())
+            {
+                marker.push_str(" · ");
+                marker.extend(anchor.chars().take(22));
+                if anchor.chars().count() > 22 {
+                    marker.push('…');
+                }
+            }
+            marker.push_str("]\n");
+        }
+        // A short repeat might cost more to reference than to quote.
+        // Count the exact marker (including the anchor). Each vocabulary
+        // entry spans at most 128 bytes, checked in build.rs.
+        let limit = crate::count(&marker) + 4;
+        if bytes <= 128 * limit && !crate::tokens::exceeds(&rows[start..end].concat(), limit) {
             i += 1;
             continue;
         }
@@ -124,25 +155,7 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
         for row in &rows[last..start] {
             out.push_str(row);
         }
-        write!(out, "[L{}:{end}", start + 1).unwrap();
-        if let Some(j) = source {
-            writeln!(out, " = L{}:{}]", j + 1, j + end - start).unwrap();
-        } else {
-            out.push_str(" identical to recent output");
-            if end - start <= 6
-                && let Some(anchor) = rows[start..end]
-                    .iter()
-                    .map(|x| x.trim())
-                    .find(|x| !x.is_empty())
-            {
-                out.push_str(" · ");
-                out.extend(anchor.chars().take(22));
-                if anchor.chars().count() > 22 {
-                    out.push('…');
-                }
-            }
-            out.push_str("]\n");
-        }
+        out.push_str(&marker);
         last = end;
         i = stop;
     }

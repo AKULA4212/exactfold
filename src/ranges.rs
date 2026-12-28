@@ -1,26 +1,93 @@
 //! Shared slicing for immutable CLI snapshots and stateless project reads.
+use crate::input::color_boundary;
 use anyhow::{Context, Result, bail, ensure};
-use exactfold::input::color_boundary;
+use std::fmt::Write as _;
 
 const BAD: &str = "Use 1-based FIRST:LAST within the text.";
+const MAX_RANGES: usize = 64;
 
-pub(super) fn endpoints(range: &str) -> Result<(usize, usize)> {
+fn number(word: &str) -> Result<usize> {
+    ensure!(
+        !word.starts_with('0') && word.bytes().all(|c| c.is_ascii_digit()),
+        BAD
+    );
+    word.parse().context(BAD)
+}
+
+pub fn endpoints(range: &str) -> Result<(usize, usize)> {
     let (a, b) = range.split_once(':').context(BAD)?;
-    let parse = |word: &str| -> Result<usize> {
-        ensure!(
-            !word.starts_with('0') && word.bytes().all(|c| c.is_ascii_digit()),
-            BAD
-        );
-        word.parse().context(BAD)
-    };
-    let (first, last) = (parse(a)?, parse(b)?);
+    let (first, last) = (number(a)?, number(b)?);
     ensure!(first <= last, BAD);
     Ok((first, last))
 }
 
+/// A single line number abbreviates N:N. Scalar ranges still require A:B.
+pub fn interval(range: &str) -> Result<(usize, usize)> {
+    if range.contains(':') {
+        return endpoints(range);
+    }
+    let n = number(range)?;
+    Ok((n, n))
+}
+
+/// Zero-based half-open indices in memory, one-based inclusive labels on screen.
+pub(crate) fn span(out: &mut String, start: usize, end: usize) {
+    write!(out, "L{}", start + 1).unwrap();
+    if end > start + 1 {
+        write!(out, ":{end}").unwrap();
+    }
+}
+
+/// The spans must be sorted, disjoint and nonempty. Only the last line of
+/// a source can lack an LF, and it can occur only in the last span.
+pub(crate) fn append(out: &mut String, rows: &[&str], spans: &[(usize, usize)]) {
+    for &(start, end) in spans {
+        out.push('[');
+        span(out, start, end);
+        out.push_str("]\n");
+        for row in &rows[start..end] {
+            out.push_str(row);
+        }
+    }
+}
+
+/// Validate the entire selection before rendering it. Coalesce touching
+/// intervals so that no two labels ever describe the same input line.
+pub fn selected(s: &str, spec: &str, mut header: String) -> Result<String> {
+    ensure!(
+        spec.len() <= 4096 && spec.bytes().filter(|&b| b == b',').count() < MAX_RANGES,
+        "Use at most {MAX_RANGES} line ranges."
+    );
+    let mut spans = spec.split(',').map(interval).collect::<Result<Vec<_>>>()?;
+    let rows = crate::lines(s);
+    spans.sort_unstable();
+    let mut merged = Vec::<(usize, usize)>::new();
+    for (first, last) in spans {
+        ensure!(
+            last <= rows.len(),
+            "Line range outside input ({} lines).",
+            rows.len()
+        );
+        let start = first - 1;
+        if let Some((_, end)) = merged.last_mut()
+            && start <= *end
+        {
+            *end = last.max(*end);
+        } else {
+            merged.push((start, last));
+        }
+    }
+    append(&mut header, &rows, &merged);
+    Ok(header)
+}
+
 /// Both endpoints must exist, even for an unterminated final line.
-pub(super) fn exact<'a>(s: &'a str, range: &str, by_line: bool) -> Result<&'a str> {
-    let (first, last) = endpoints(range)?;
+pub fn exact<'a>(s: &'a str, range: &str, by_line: bool) -> Result<&'a str> {
+    let (first, last) = if by_line {
+        interval(range)?
+    } else {
+        endpoints(range)?
+    };
     ensure!(last <= s.len(), BAD);
     if by_line {
         let mut offset = 0;

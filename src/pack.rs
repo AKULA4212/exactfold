@@ -33,6 +33,9 @@ struct Pack {
     /// Select lines before sharing the budget. Repeat for OR.
     #[arg(short = 'q', group = "mode", value_name = "TEXT")]
     query: Vec<String>,
+    /// Excerpt likely diagnostics and test summaries from each file.
+    #[arg(long, group = "mode")]
+    issues: bool,
     /// List definitions, Markdown headings or paths in each Git patch.
     #[arg(long, group = "mode")]
     outline: bool,
@@ -123,7 +126,10 @@ fn prepare_view(args: &Pack, opts: &Options, src: &mut Source, i: usize) -> Resu
     let text = src.text.as_str();
     let id = src.id.as_str();
     let lang = src.lang;
-    let (original, mut candidate, selected) = if args.outline || !args.symbol.is_empty() {
+    let (original, mut candidate, selected) = if args.issues {
+        let (_, body) = exactfold::issues::render(text, id, args.context, None, true, None)?;
+        (count(text), body, None)
+    } else if args.outline || !args.symbol.is_empty() {
         let which = Language::infer(lang, text);
         let selection = render::Selection::parse(which, text, &args.symbol, args.related)
             .with_context(|| format!("input {} ({})", i + 1, which.as_str()))?;
@@ -214,7 +220,13 @@ fn share(costs: &[usize], room: usize) -> Vec<usize> {
 }
 
 fn assemble(args: &Pack, sources: &[Source]) -> Result<String> {
-    let kind = if args.delta { "pack delta" } else { "pack" };
+    let kind = if args.delta {
+        "pack delta"
+    } else if args.issues {
+        "pack issues"
+    } else {
+        "pack"
+    };
     let header = format!("[{kind} · {} files]\n", sources.len());
     let framing = count(&header) + sources.iter().map(|s| count(&s.label)).sum::<usize>();
     let costs = sources.iter().map(|s| s.cost).collect::<Vec<_>>();
@@ -235,6 +247,19 @@ fn assemble(args: &Pack, sources: &[Source]) -> Result<String> {
             body.push_str(&src.label);
             if cap >= src.cost {
                 body.push_str(&src.candidate);
+            } else if args.issues {
+                let (_, view) = exactfold::issues::render(
+                    &src.text,
+                    &src.id,
+                    args.context,
+                    Some(cap),
+                    true,
+                    None,
+                )?;
+                body.push_str(&view);
+                if !view.ends_with('\n') {
+                    body.push('\n');
+                }
             } else if let Some(selected) = &src.selected {
                 let (_, view) = selected.render(&src.text, &src.id, Some(cap))?;
                 body.push_str(&view);
@@ -383,6 +408,8 @@ pub(super) fn run() -> Result<String> {
     };
     let mode = if args.delta {
         "pack/delta"
+    } else if args.issues {
+        "pack/issues"
     } else if args.outline {
         "pack/outline"
     } else if !args.symbol.is_empty() {

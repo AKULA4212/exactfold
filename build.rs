@@ -53,6 +53,7 @@ fn main() {
     .unwrap();
     fs::write(out.join("vocabulary"), entries).unwrap();
     marker_table(&out);
+    diagnostic_table(&out);
 }
 
 // CLI commands run in fresh processes. Build the ASCII prefilter once,
@@ -60,8 +61,6 @@ fn main() {
 // Only the cheap necessary conditions use this table. The authoritative
 // Unicode patterns and structural checks still run in input.rs.
 fn marker_table(out: &std::path::Path) {
-    use aho_corasick::{Anchored, automaton::Automaton, dfa::DFA};
-    use std::collections::HashMap;
     const FIELDS: &[&str] = &[
         "authorization",
         "password",
@@ -99,25 +98,97 @@ fn marker_table(out: &std::path::Path) {
     const PROVIDER: &[&str] = &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
     const FIXED: &[&str] = &["-----begin ", "bearer ", "bearer\t"];
     let groups = [FIELDS, FLAGS, PROVIDER, FIXED];
-    let machine = DFA::builder()
-        .ascii_case_insensitive(true)
-        .build(groups.into_iter().flatten())
-        .unwrap();
     let tags: Vec<u16> = groups
         .iter()
         .enumerate()
         .flat_map(|(i, set)| std::iter::repeat_n(1 << (9 + i), set.len()))
         .collect();
+    table::<512, 32>(
+        out.join("markers.rs"),
+        groups.into_iter().flatten().copied(),
+        &tags,
+    );
+}
+
+// These literal diagnostic phrases are used in both complete views and
+// previews. There are no suffix overlaps in this set. A tag is the match
+// length, so the byte position is recoverable without a second search.
+fn diagnostic_table(out: &std::path::Path) {
+    const TERMS: &[&str] = &[
+        "command not found",
+        "no such file or directory",
+        "undefined reference to",
+        "undefined symbol:",
+        "undefined symbols for architecture",
+        "could not resolve host",
+        "connection refused",
+        "connection reset by peer",
+        "no space left on device",
+        "read-only file system",
+        "too many open files",
+        "out of memory",
+        "not enough memory",
+        "segmentation fault",
+        "killed by signal",
+        "stack overflow",
+        "panicked at ",
+        "cannot find module",
+        "cannot find package",
+        "cannot import name",
+        "cannot open shared object",
+        "не найден файл",
+        "не удается найти",
+        "нет места на диске",
+        "Не найден файл",
+        "Не удается найти",
+        "Нет места на диске",
+    ];
+    let tags = TERMS
+        .iter()
+        .map(|s| {
+            assert!(!s.is_empty() && s.len() < 64);
+            assert!(TERMS.iter().all(|other| {
+                other.len() >= s.len()
+                    || !s
+                        .to_ascii_lowercase()
+                        .ends_with(&other.to_ascii_lowercase())
+            }));
+            (s.len() as u16) << 10
+        })
+        .collect::<Vec<_>>();
+    table::<1024, 64>(out.join("diagnostics.rs"), TERMS.iter().copied(), &tags);
+    fs::write(
+        out.join("diagnostic_phrases.rs"),
+        format!("const TERMS:&[&str]=&{TERMS:?};\n"),
+    )
+    .unwrap();
+}
+
+fn table<'a, const STATES: usize, const WIDTH: usize>(
+    out: PathBuf,
+    words: impl IntoIterator<Item = &'a str>,
+    tags: &[u16],
+) {
+    use aho_corasick::{Anchored, automaton::Automaton, dfa::DFA};
+    use std::collections::HashMap;
+    // States occupy the low bits. The caller encodes its output tags
+    // above those bits. The table layout is deterministic across targets.
+    assert!(STATES.is_power_of_two() && STATES <= 65536 && WIDTH <= 256);
+    assert!(tags.iter().all(|tag| usize::from(*tag) & (STATES - 1) == 0));
+    let machine = DFA::builder()
+        .ascii_case_insensitive(true)
+        .build(words)
+        .unwrap();
     let start = machine.start_state(Anchored::No).unwrap();
     let mut keys = HashMap::from([(start, 0u16)]);
     let mut states = vec![start];
-    let mut columns = vec![[0u16; 512]; 256];
+    let mut columns = vec![[0u16; STATES]; 256];
     let mut row = 0;
     while row < states.len() {
         for byte in u8::MIN..=u8::MAX {
             let next = machine.next_state(Anchored::No, states[row], byte);
             let id = *keys.entry(next).or_insert_with(|| {
-                assert!(states.len() < 512, "widen marker state indices");
+                assert!(states.len() < STATES, "widen marker state indices");
                 states.push(next);
                 (states.len() - 1) as u16
             });
@@ -135,20 +206,20 @@ fn marker_table(out: &std::path::Path) {
     // Using insertion order makes this independent of randomized map keys.
     let mut used = HashMap::new();
     let mut classes = [0u8; 256];
-    let mut next = vec![[0u16; 32]; 512];
+    let mut next = vec![[0u16; WIDTH]; STATES];
     for (byte, column) in columns.into_iter().enumerate() {
         let index = used.len();
         let k = *used.entry(column).or_insert(index);
-        assert!(k < 32, "widen marker alphabet indices");
+        assert!(k < WIDTH, "widen marker alphabet indices");
         classes[byte] = k as u8;
         for (row, value) in column.into_iter().enumerate() {
             next[row][k] = value;
         }
     }
     fs::write(
-        out.join("markers.rs"),
+        out,
         format!(
-            "static CLASS: [u8; 256] = {classes:?};\nstatic NEXT: [[u16; 32]; 512] = {next:?};\n"
+            "static CLASS: [u8; 256] = {classes:?};\nstatic NEXT: [[u16; {WIDTH}]; {STATES}] = {next:?};\n"
         ),
     )
     .unwrap();

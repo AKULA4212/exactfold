@@ -118,3 +118,82 @@ fn no_substitutions_inside_snake_case_or_separated_diagnostics() {
     assert!(payload.contains(&format!("FAILED: {tail} (5)\n")));
     assert_eq!(decode(&view, &source), source);
 }
+
+#[test]
+fn keep_different_decimals_and_dotted_versions_intact() {
+    let mut source = String::new();
+    for i in 100..172 {
+        source.push_str(&format!(
+            "worker_{i} measured conversion at daily close 1287654.{i} / 4819372,{i} via 6.10.24.{i}\n"
+        ));
+    }
+    let display = phrases(&source).unwrap();
+    let (_, body) = display.split_once("--\n").unwrap();
+    for i in 100..172 {
+        for value in [
+            format!("1287654.{i}"),
+            format!("4819372,{i}"),
+            format!("6.10.24.{i}"),
+        ] {
+            assert!(body.contains(&value), "{value}");
+        }
+    }
+    assert_eq!(decode(&display, &source), source);
+}
+
+#[test]
+fn a_repeated_numeric_date_can_have_a_legend_but_failures_stay_literal() {
+    let mut source = "2026-03-16 12:45:00 warning: check inputs\n".to_owned();
+    for i in 100..190 {
+        source.push_str(&format!("{i} 2026-03-16 12:45:00 {}\n", i * 191));
+    }
+    let display = phrases(&source).unwrap();
+    assert!(display.contains("2026-03-16 12:45:00 warning: check inputs\n"));
+    assert_eq!(decode(&display, &source), source);
+}
+
+#[test]
+fn compact_json_strings_have_a_self_contained_reversible_view() {
+    let data: Vec<_> = (0..100)
+        .map(|i| {
+            format!(
+                "item {i} from the original catalogue of uploaded documents, batch {}",
+                i * 91
+            )
+        })
+        .collect();
+    let s = serde_json::to_string(&data).unwrap();
+    let v = render::render(&s, &digest(&s), &[], b"", &Options::default());
+    assert_eq!(v.mode, "aliases");
+    let display = v.text.split_once('\n').unwrap().1;
+    assert_eq!(decode(display, &s), s);
+    assert_eq!(count(&v.text), v.shown);
+    assert!(v.shown * 10 <= v.source * 9);
+}
+
+#[test]
+fn keep_column_separators_next_to_a_word_or_number() {
+    let source = (0..60)
+        .map(|i| {
+            format!(
+                "{} row {i}: station {}, scheduled item {}\n",
+                char::from(b'A' + (i % 26) as u8),
+                i * 13,
+                i * 7
+            )
+        })
+        .collect::<String>();
+    if let Some(value) = phrases(&source) {
+        assert_eq!(decode(&value, &source), source);
+        for (i, line) in value.split_once("--\n").unwrap().1.lines().enumerate() {
+            assert!(
+                line.contains(&format!("{i}: ")) && line.contains(&format!("{}, ", i * 13)),
+                "{line}"
+            );
+        }
+    }
+    let id = digest(&source);
+    let view = render::render(&source, &id, &[], b"", &Options::default());
+    // Saving a handful of tokens by hiding column labels isn't enough.
+    assert_eq!(view.mode, "raw");
+}

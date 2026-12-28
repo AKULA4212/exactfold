@@ -84,6 +84,30 @@ async def smoke(binary: str):
             head, body = first.content[0].text.split("\n", 1)
             assert body == "first\r\nlast"
             rev = re.search(r"rev=([0-9a-f]{16})\]", head)[1]
+            listed = await client.list_tools()
+            if "issues" in listed.tools[0].inputSchema["properties"]:
+                blocks = await client.call_tool(
+                    name, {"path": "doc.md", "lines": "3,1", "rev": rev}
+                )
+                assert not blocks.isError
+                assert blocks.content[0].text.endswith("[L1]\n# Reader\r\n[L3]\nlast")
+                (Path(d) / "build.log").write_bytes(
+                    b"working\n" * 121 + b"error: missing output\n"
+                )
+                issues = await client.call_tool(
+                    name, {"path": "build.log", "issues": True}
+                )
+                assert not issues.isError
+                result = issues.content[0].text
+                assert (
+                    "error: missing output" in result
+                    and "rev=" in result
+                    and "exactfold get" not in result
+                )
+                invalid = await client.call_tool(
+                    name, {"path": "doc.md", "lines": "1,5"}
+                )
+                assert invalid.isError and "Reader" not in invalid.content[0].text
             path.write_bytes(b"# Edited\nchanged\ntext")
             conflict = await client.call_tool(name, {**args, "rev": rev})
             assert conflict.isError and "changed" in conflict.content[0].text

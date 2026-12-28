@@ -89,7 +89,7 @@ pub fn summaries(rows: &[Row]) -> Vec<usize> {
     found
 }
 
-fn diagnostic(row: &Row) -> Option<(usize, bool)> {
+pub(crate) fn diagnostic(row: &Row) -> Option<(usize, bool)> {
     let line = row.text.as_ref();
     let pointer = row.label.starts_with('/');
     if row.label.bytes().all(|b| b.is_ascii_digit())
@@ -291,6 +291,7 @@ pub struct Ranking {
     pub hits: usize,
     pub alerts: usize,
     pub failure_evidence: bool,
+    pub messages: usize,
     pub order: Vec<usize>,
 }
 
@@ -374,6 +375,10 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         Vec::new()
     };
     let failure_evidence = !queue.is_empty();
+    let messages = queue
+        .iter()
+        .filter(|&&i| rows[i].text.starts_with("E "))
+        .count();
     queue.extend_from_slice(&groups[0]);
     queue.extend_from_slice(&groups[1]);
     if queue.is_empty() || !terms.is_empty() {
@@ -450,6 +455,7 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         hits,
         alerts,
         failure_evidence,
+        messages,
         order,
     }
 }

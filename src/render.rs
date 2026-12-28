@@ -46,6 +46,17 @@ impl<'a> View<'a> {
         self.consider(s, id, "diff", diff::delta(before, s, old, context));
     }
 
+    fn try_aliases(&mut self, s: &str, id: &str, budget: Option<usize>) {
+        if self.source >= 150
+            && self.shown > self.source / 2
+            && !s.starts_with("diff --git ")
+            && budget.is_none_or(|limit| limit > self.source / 6)
+            && let Some(body) = crate::aliases::phrases(s)
+        {
+            self.consider(s, id, "aliases", body);
+        }
+    }
+
     fn comparison(&self) -> bool {
         matches!(self.mode, "diff" | "inline diff" | "inline edits")
     }
@@ -134,6 +145,9 @@ pub fn render<'a>(
     if s.trim_start().starts_with(['[', '{'])
         && json::candidates(s, |mode, v| best.consider(s, id, mode, v))
     {
+        // The literal legend also works on nested JSON that cannot be
+        // tabulated. Don't apply line-based log transforms to valid JSON.
+        best.try_aliases(s, id, opts.view_budget);
         return best;
     }
     let n = s.bytes().filter(|&b| b == b'\n').count();
@@ -163,14 +177,7 @@ pub fn render<'a>(
             }
         }
     }
-    if a >= 150
-        && best.shown > a / 2
-        && !s.starts_with("diff --git ")
-        && opts.view_budget.is_none_or(|limit| limit > a / 6)
-        && let Some(body) = crate::aliases::phrases(s)
-    {
-        best.consider(s, id, "aliases", body);
-    }
+    best.try_aliases(s, id, opts.view_budget);
     best
 }
 

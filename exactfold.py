@@ -317,7 +317,7 @@ def fingerprints(lines: list[str], salt: bytes) -> list[bytes]:
     ]
 
 
-def _repeated_ranges(ids, previous, lines):
+def _repeated_ranges(ids, previous, lines, *, worthwhile=None):
     """Match only complete original lines. No invisible local antecedents."""
     n = len(ids)
     wanted = set(ids)
@@ -364,8 +364,14 @@ def _repeated_ranges(ids, previous, lines):
         if source is None and (length >= 8 or (i == 0 and stop == n)):
             start += 1
             end -= 1
-        span = sum(len(lines[j]) for j in range(start, end))
-        if span >= (105 if source is None else 76) and start < end:
+        # Keep the original CLI policy. The compatibility harness injects
+        # the priced rule for newer Rust displays before hiding an interval.
+        if worthwhile is None:
+            span = sum(len(lines[j]) for j in range(start, end))
+            accept = span >= (105 if source is None else 76)
+        else:
+            accept = start < end and worthwhile(start, end, source)
+        if accept and start < end:
             hidden[start:end] = b"\1" * (end - start)
             yield start, end, source
             i = stop

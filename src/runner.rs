@@ -21,7 +21,7 @@ use std::{env, sync::mpsc, thread, time::Duration};
     name = "exactfold run",
     bin_name = "exactfold run",
     about = "Run a non-interactive command once, merge stdout and stderr, and preserve its exit code.",
-    after_help = "Use -- before the program. No shell is added. Only successful runs can advance a baseline. On failure you get the status and the combined output, subject to the safety checks and any explicit budget. Use normal shell commands for binary data or interactive tools."
+    after_help = "Use -- before the program. No shell is added. Only successful runs can advance a baseline. On failure you get the status and the combined output, subject to the safety checks, --issues and any explicit budget. Use normal shell commands for binary data or interactive tools."
 )]
 struct Run {
     /// Compare to the last success with the same argument list and working directory.
@@ -39,7 +39,10 @@ struct Run {
     /// Select lines on success. A failure bypasses this filter.
     #[arg(short = 'q', group = "mode", value_name = "TEXT")]
     query: Vec<String>,
-    /// Context lines around matches.
+    /// Excerpt likely diagnostics and summaries, including on failure. Keep the exit code.
+    #[arg(long, group = "mode")]
+    issues: bool,
+    /// Context lines around matches and --issues.
     #[arg(short = 'C', default_value_t = 2, value_name = "N")]
     context: usize,
     /// Explicitly allow a partial view with a token cap, including status and recovery.
@@ -124,7 +127,7 @@ fn capture(argv: &[OsString], mask: libc::mode_t, code: &mut u8) -> Result<(Exit
     Ok((status, raw))
 }
 
-fn failure(raw: &str, label: &str, limit: Option<usize>) -> Result<Pending> {
+fn failure(raw: &str, label: &str, args: &Args) -> Result<Pending> {
     if raw.is_empty() {
         let text = format!("[{label} · no output]\n");
         let n = count(&text);
@@ -132,20 +135,24 @@ fn failure(raw: &str, label: &str, limit: Option<usize>) -> Result<Pending> {
     }
     let id = digest(raw);
     let source = count(raw);
-    let full = format!("[{label} · exactfold get {id}]\n{raw}");
-    let out = if let Some(cap) = limit.filter(|&n| count(&full) > n) {
-        budget::preview(
-            raw,
-            &id,
-            cap,
-            budget::Options {
-                note: label,
-                structured: false,
-                ..Default::default()
-            },
-        )?
+    let out = if args.issues {
+        exactfold::issues::render(raw, &id, args.context, args.budget, true, Some(label))?.1
     } else {
-        full
+        let full = format!("[{label} · exactfold get {id}]\n{raw}");
+        if let Some(cap) = args.budget.filter(|&n| count(&full) > n) {
+            budget::preview(
+                raw,
+                &id,
+                cap,
+                budget::Options {
+                    note: label,
+                    structured: false,
+                    ..Default::default()
+                },
+            )?
+        } else {
+            full
+        }
     };
     let snapshot = storage::Encoded::new(&id, raw, source, None)?;
     Ok(Pending::from_snapshot(
@@ -163,6 +170,7 @@ pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
     let mut args = Args {
         file: "-".into(),
         budget: cmd.budget,
+        issues: cmd.issues,
         independent: cmd.independent,
         key: if cmd.delta {
             Some(command_key(&cmd.command))
@@ -205,8 +213,7 @@ pub(super) fn run(mask: libc::mode_t, code: &mut u8) -> Result<String> {
     let out = if status.success() {
         args.view(raw)
     } else {
-        failure(&raw, &display, args.budget)
-            .and_then(|prepared| with_store(|db, _| prepared.commit(db)))
+        failure(&raw, &display, &args).and_then(|prepared| with_store(|db, _| prepared.commit(db)))
     }
     .with_context(|| format!("{display} · processing captured output failed"))?;
     if status.success() {

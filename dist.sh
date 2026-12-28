@@ -34,7 +34,7 @@ for arch in x86_64 aarch64; do
     mkdir -- "$dest"
     install -m755 -- "$executable" "$dest/exactfold"
     install -m644 -- "$notice" "$dest/RUST-COPYRIGHT.html"
-    docs=(install.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
+    docs=(install.sh tour.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
         benchmarks/README.md skills/exactfold/SKILL.md skills/exactfold/agents/openai.yaml)
     for file in "${docs[@]}"; do
         install -Dm644 -- "$file" "$dest/$file"
@@ -50,4 +50,18 @@ case "$(uname -m)" in
 esac
 [[ "$("$native" --version)" == "$version" ]]
 "$native" cost --demo --sweep --html >"$out/exactfold-$version-demo.html"
-(cd -- "$out" && sha256sum exactfold-*.tar.gz "exactfold-$version-demo.html" >SHA256SUMS && sha256sum --strict --check SHA256SUMS)
+# Only aggregate, versioned measurements go into the offline comparison.
+# Never permit an embedded data file to close the inert JSON script tag.
+reports=("exactfold-$version-demo.html")
+data="measurements-$version.json"
+if [[ -f "$data" ]]; then
+    if grep -Fq '<' "$data"; then
+        printf 'Unsafe character in measurement data.\n' >&2
+        exit 1
+    fi
+    page="exactfold-$version-benchmarks.html"
+    [[ $(grep -c '{{MEASUREMENTS}}' benchmarks/compare.html) == 1 ]]
+    sed -e "/{{MEASUREMENTS}}/r $data" -e '/{{MEASUREMENTS}}/d' benchmarks/compare.html >"$out/$page"
+    reports+=("$page")
+fi
+(cd -- "$out" && sha256sum exactfold-*.tar.gz "${reports[@]}" >SHA256SUMS && sha256sum --strict --check SHA256SUMS)

@@ -1,0 +1,1583 @@
+{
+  "release": "0.5.0",
+  "previous": "0.4.1",
+  "encoding": "o200k_base",
+  "executables": {
+    "linux_x86_64": "8747bdb2294cc7256fa39e9b8d7c7414675a71d3acec1d09fad02ec2f1dc0b52",
+    "linux_aarch64": "1a394f8cf2e4cd1ece2d2384068dc9f5ffeea15b33ea7b9eadc4253517f18401",
+    "previous_x86_64": "7fa7e20f777352da30d0839413deaf92fe964747019a87dee535716f1cafe034"
+  },
+  "checks": {
+    "rust_native": 153,
+    "rust_minimal": 148,
+    "rust_arm64_qemu": 47,
+    "architecture_pairs": 126,
+    "python_reference": 94,
+    "tokenizer": {
+      "cases": {
+        "decimal": 1110,
+        "ascii": 10000,
+        "mixed": 10000,
+        "numbers": 10000,
+        "scalar": 10000,
+        "long": 144,
+        "batch": 8688
+      },
+      "total": 49942,
+      "mismatches": {},
+      "first": []
+    }
+  },
+  "mixed": {
+    "0.4.1": {
+      "ordinary": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 2043617,
+          "changed": 667,
+          "previews": 0,
+          "pipe": 10893,
+          "full_get": 492260,
+          "five_lines": 120503
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 2071166,
+          "changed": 524,
+          "previews": 0,
+          "pipe": 7743,
+          "full_get": 573732,
+          "five_lines": 117026
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 4114783,
+          "changed": 1191,
+          "previews": 0,
+          "pipe": 18636,
+          "full_get": 1065992,
+          "five_lines": 237529
+        }
+      },
+      "400": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 941866,
+          "changed": 1745,
+          "previews": 1503,
+          "pipe": 25417,
+          "full_get": 1863460,
+          "five_lines": 373366
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 687326,
+          "changed": 1463,
+          "previews": 1331,
+          "pipe": 18067,
+          "full_get": 2036138,
+          "five_lines": 456443
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 1629192,
+          "changed": 3208,
+          "previews": 2834,
+          "pipe": 43484,
+          "full_get": 3899598,
+          "five_lines": 829809
+        }
+      },
+      "800": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 1350482,
+          "changed": 1188,
+          "previews": 681,
+          "pipe": 25417,
+          "full_get": 1527981,
+          "five_lines": 254402
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 1129773,
+          "changed": 1170,
+          "previews": 877,
+          "pipe": 18067,
+          "full_get": 1858584,
+          "five_lines": 399232
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 2480255,
+          "changed": 2358,
+          "previews": 1558,
+          "pipe": 43484,
+          "full_get": 3386565,
+          "five_lines": 653634
+        }
+      }
+    },
+    "0.5.0": {
+      "ordinary": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 2021876,
+          "changed": 796,
+          "previews": 0,
+          "pipe": 10893,
+          "full_get": 601603,
+          "five_lines": 168963
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 2053140,
+          "changed": 604,
+          "previews": 0,
+          "pipe": 7743,
+          "full_get": 665828,
+          "five_lines": 153013
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 4075016,
+          "changed": 1400,
+          "previews": 0,
+          "pipe": 18636,
+          "full_get": 1267431,
+          "five_lines": 321976
+        }
+      },
+      "400": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 939645,
+          "changed": 1780,
+          "previews": 1480,
+          "pipe": 25417,
+          "full_get": 1873906,
+          "five_lines": 379480
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 686137,
+          "changed": 1480,
+          "previews": 1328,
+          "pipe": 18067,
+          "full_get": 2041499,
+          "five_lines": 460927
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 1625782,
+          "changed": 3260,
+          "previews": 2808,
+          "pipe": 43484,
+          "full_get": 3915405,
+          "five_lines": 840407
+        }
+      },
+      "800": {
+        "sample": {
+          "calls": 3631,
+          "source": 2141449,
+          "shown": 1341102,
+          "changed": 1270,
+          "previews": 667,
+          "pipe": 25417,
+          "full_get": 1565156,
+          "five_lines": 274268
+        },
+        "held": {
+          "calls": 2581,
+          "source": 2165611,
+          "shown": 1124629,
+          "changed": 1204,
+          "previews": 875,
+          "pipe": 18067,
+          "full_get": 1874037,
+          "five_lines": 411044
+        },
+        "total": {
+          "calls": 6212,
+          "source": 4307060,
+          "shown": 2465731,
+          "changed": 2474,
+          "previews": 1542,
+          "pipe": 43484,
+          "full_get": 3439193,
+          "five_lines": 685312
+        }
+      }
+    }
+  },
+  "diagnostics": {
+    "encoding": "o200k_base",
+    "replay_exit": 17,
+    "runs": [
+      {
+        "budgets": {
+          "120": {
+            "additional": {
+              "after_every_excerpt": 27156,
+              "after_miss": 7794,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 9,
+              "facts": 68,
+              "first": 1490,
+              "full_views": 1,
+              "get_after_every_excerpt": 25666,
+              "get_after_miss": 6304,
+              "previews": 11,
+              "shown": 1382,
+              "source": 25603,
+              "visible": 59
+            },
+            "commands": {
+              "after_every_excerpt": 87886,
+              "after_miss": 32044,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 23,
+              "facts": 192,
+              "first": 3716,
+              "full_views": 1,
+              "get_after_every_excerpt": 84170,
+              "get_after_miss": 28328,
+              "previews": 29,
+              "shown": 3446,
+              "source": 83887,
+              "visible": 156
+            },
+            "synthetic": {
+              "after_every_excerpt": 120398,
+              "after_miss": 3666,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 3666,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 3396,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "160": {
+            "additional": {
+              "after_every_excerpt": 27429,
+              "after_miss": 7420,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 10,
+              "facts": 68,
+              "first": 1899,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 5521,
+              "previews": 10,
+              "shown": 1791,
+              "source": 25603,
+              "visible": 66
+            },
+            "commands": {
+              "after_every_excerpt": 88453,
+              "after_miss": 18791,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 25,
+              "facts": 192,
+              "first": 4807,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 13984,
+              "previews": 25,
+              "shown": 4537,
+              "source": 83887,
+              "visible": 171
+            },
+            "synthetic": {
+              "after_every_excerpt": 121610,
+              "after_miss": 4878,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 4878,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 4608,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "240": {
+            "additional": {
+              "after_every_excerpt": 28248,
+              "after_miss": 2718,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 2718,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 2610,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 90375,
+              "after_miss": 14404,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 26,
+              "facts": 192,
+              "first": 6729,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 7675,
+              "previews": 25,
+              "shown": 6459,
+              "source": 83887,
+              "visible": 180
+            },
+            "synthetic": {
+              "after_every_excerpt": 123980,
+              "after_miss": 7248,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 7248,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 6978,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "400": {
+            "additional": {
+              "after_every_excerpt": 29816,
+              "after_miss": 4286,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 4286,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 4178,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 94475,
+              "after_miss": 14858,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 28,
+              "facts": 192,
+              "first": 10829,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 4029,
+              "previews": 25,
+              "shown": 10559,
+              "source": 83887,
+              "visible": 190
+            },
+            "synthetic": {
+              "after_every_excerpt": 128831,
+              "after_miss": 12099,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 12099,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 11829,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "80": {
+            "additional": {
+              "after_every_excerpt": 26768,
+              "after_miss": 25118,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 3,
+              "facts": 68,
+              "first": 1010,
+              "full_views": 0,
+              "get_after_every_excerpt": 25758,
+              "get_after_miss": 24108,
+              "previews": 12,
+              "shown": 902,
+              "source": 25603,
+              "visible": 41
+            },
+            "commands": {
+              "after_every_excerpt": 86807,
+              "after_miss": 70193,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 7,
+              "facts": 192,
+              "first": 2529,
+              "full_views": 0,
+              "get_after_every_excerpt": 84278,
+              "get_after_miss": 67664,
+              "previews": 30,
+              "shown": 2259,
+              "source": 83887,
+              "visible": 108
+            },
+            "synthetic": {
+              "after_every_excerpt": 119160,
+              "after_miss": 5779,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 29,
+              "facts": 48,
+              "first": 2428,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 3351,
+              "previews": 30,
+              "shown": 2158,
+              "source": 116335,
+              "visible": 47
+            }
+          },
+          "800": {
+            "additional": {
+              "after_every_excerpt": 33050,
+              "after_miss": 8303,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 8303,
+              "full_views": 3,
+              "get_after_every_excerpt": 24747,
+              "get_after_miss": 0,
+              "previews": 9,
+              "shown": 8195,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 104418,
+              "after_miss": 20772,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 192,
+              "first": 20772,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 25,
+              "shown": 20502,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 140752,
+              "after_miss": 24020,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 24020,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 23750,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "unlimited": {
+            "additional": {
+              "after_every_excerpt": 25889,
+              "after_miss": 25889,
+              "cases": 12,
+              "command_prefix": 60,
+              "complete": 12,
+              "facts": 68,
+              "first": 25889,
+              "full_views": 12,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 25829,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 84607,
+              "after_miss": 84607,
+              "cases": 30,
+              "command_prefix": 150,
+              "complete": 30,
+              "facts": 192,
+              "first": 84607,
+              "full_views": 30,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 84457,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 117062,
+              "after_miss": 117062,
+              "cases": 30,
+              "command_prefix": 150,
+              "complete": 30,
+              "facts": 48,
+              "first": 117062,
+              "full_views": 30,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 116912,
+              "source": 116335,
+              "visible": 48
+            }
+          }
+        },
+        "flags": [],
+        "version": "0.4.1"
+      },
+      {
+        "budgets": {
+          "120": {
+            "additional": {
+              "after_every_excerpt": 27155,
+              "after_miss": 7793,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 9,
+              "facts": 68,
+              "first": 1489,
+              "full_views": 1,
+              "get_after_every_excerpt": 25666,
+              "get_after_miss": 6304,
+              "previews": 11,
+              "shown": 1381,
+              "source": 25603,
+              "visible": 59
+            },
+            "commands": {
+              "after_every_excerpt": 87880,
+              "after_miss": 30755,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 24,
+              "facts": 192,
+              "first": 3710,
+              "full_views": 1,
+              "get_after_every_excerpt": 84170,
+              "get_after_miss": 27045,
+              "previews": 29,
+              "shown": 3440,
+              "source": 83887,
+              "visible": 161
+            },
+            "synthetic": {
+              "after_every_excerpt": 120387,
+              "after_miss": 3655,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 3655,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 3385,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "160": {
+            "additional": {
+              "after_every_excerpt": 27429,
+              "after_miss": 7420,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 10,
+              "facts": 68,
+              "first": 1899,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 5521,
+              "previews": 10,
+              "shown": 1791,
+              "source": 25603,
+              "visible": 66
+            },
+            "commands": {
+              "after_every_excerpt": 88480,
+              "after_miss": 10402,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 27,
+              "facts": 192,
+              "first": 4834,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 5568,
+              "previews": 25,
+              "shown": 4564,
+              "source": 83887,
+              "visible": 181
+            },
+            "synthetic": {
+              "after_every_excerpt": 121589,
+              "after_miss": 4857,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 4857,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 4587,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "240": {
+            "additional": {
+              "after_every_excerpt": 28248,
+              "after_miss": 2718,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 2718,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 2610,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 90355,
+              "after_miss": 6709,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 192,
+              "first": 6709,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 25,
+              "shown": 6439,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 123988,
+              "after_miss": 7256,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 7256,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 6986,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "400": {
+            "additional": {
+              "after_every_excerpt": 29783,
+              "after_miss": 4253,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 4253,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 4145,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 94457,
+              "after_miss": 10811,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 192,
+              "first": 10811,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 25,
+              "shown": 10541,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 128838,
+              "after_miss": 12106,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 12106,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 11836,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "80": {
+            "additional": {
+              "after_every_excerpt": 26760,
+              "after_miss": 25110,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 3,
+              "facts": 68,
+              "first": 1002,
+              "full_views": 0,
+              "get_after_every_excerpt": 25758,
+              "get_after_miss": 24108,
+              "previews": 12,
+              "shown": 894,
+              "source": 25603,
+              "visible": 41
+            },
+            "commands": {
+              "after_every_excerpt": 86799,
+              "after_miss": 70185,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 7,
+              "facts": 192,
+              "first": 2521,
+              "full_views": 0,
+              "get_after_every_excerpt": 84278,
+              "get_after_miss": 67664,
+              "previews": 30,
+              "shown": 2251,
+              "source": 83887,
+              "visible": 114
+            },
+            "synthetic": {
+              "after_every_excerpt": 119173,
+              "after_miss": 5792,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 29,
+              "facts": 48,
+              "first": 2441,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 3351,
+              "previews": 30,
+              "shown": 2171,
+              "source": 116335,
+              "visible": 47
+            }
+          },
+          "800": {
+            "additional": {
+              "after_every_excerpt": 33050,
+              "after_miss": 8303,
+              "cases": 12,
+              "command_prefix": 108,
+              "complete": 12,
+              "facts": 68,
+              "first": 8303,
+              "full_views": 3,
+              "get_after_every_excerpt": 24747,
+              "get_after_miss": 0,
+              "previews": 9,
+              "shown": 8195,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 104434,
+              "after_miss": 20788,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 192,
+              "first": 20788,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 25,
+              "shown": 20518,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 140762,
+              "after_miss": 24030,
+              "cases": 30,
+              "command_prefix": 270,
+              "complete": 30,
+              "facts": 48,
+              "first": 24030,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 30,
+              "shown": 23760,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "unlimited": {
+            "additional": {
+              "after_every_excerpt": 25889,
+              "after_miss": 25889,
+              "cases": 12,
+              "command_prefix": 60,
+              "complete": 12,
+              "facts": 68,
+              "first": 25889,
+              "full_views": 12,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 25829,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 84607,
+              "after_miss": 84607,
+              "cases": 30,
+              "command_prefix": 150,
+              "complete": 30,
+              "facts": 192,
+              "first": 84607,
+              "full_views": 30,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 84457,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 117062,
+              "after_miss": 117062,
+              "cases": 30,
+              "command_prefix": 150,
+              "complete": 30,
+              "facts": 48,
+              "first": 117062,
+              "full_views": 30,
+              "get_after_every_excerpt": 0,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 116912,
+              "source": 116335,
+              "visible": 48
+            }
+          }
+        },
+        "flags": [],
+        "version": "0.5.0"
+      },
+      {
+        "budgets": {
+          "120": {
+            "additional": {
+              "after_every_excerpt": 27135,
+              "after_miss": 7773,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 9,
+              "facts": 68,
+              "first": 1469,
+              "full_views": 1,
+              "get_after_every_excerpt": 25666,
+              "get_after_miss": 6304,
+              "previews": 9,
+              "shown": 1337,
+              "source": 25603,
+              "visible": 59
+            },
+            "commands": {
+              "after_every_excerpt": 87878,
+              "after_miss": 30753,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 24,
+              "facts": 192,
+              "first": 3708,
+              "full_views": 1,
+              "get_after_every_excerpt": 84170,
+              "get_after_miss": 27045,
+              "previews": 23,
+              "shown": 3378,
+              "source": 83887,
+              "visible": 161
+            },
+            "synthetic": {
+              "after_every_excerpt": 120164,
+              "after_miss": 3432,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 48,
+              "first": 3432,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 3102,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "160": {
+            "additional": {
+              "after_every_excerpt": 27392,
+              "after_miss": 7383,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 10,
+              "facts": 68,
+              "first": 1862,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 5521,
+              "previews": 9,
+              "shown": 1730,
+              "source": 25603,
+              "visible": 66
+            },
+            "commands": {
+              "after_every_excerpt": 88344,
+              "after_miss": 10266,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 27,
+              "facts": 192,
+              "first": 4698,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 5568,
+              "previews": 15,
+              "shown": 4368,
+              "source": 83887,
+              "visible": 181
+            },
+            "synthetic": {
+              "after_every_excerpt": 121110,
+              "after_miss": 4378,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 48,
+              "first": 4378,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 4048,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "240": {
+            "additional": {
+              "after_every_excerpt": 28041,
+              "after_miss": 2511,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 12,
+              "facts": 68,
+              "first": 2511,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 4,
+              "shown": 2379,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 89926,
+              "after_miss": 6280,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 192,
+              "first": 6280,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 11,
+              "shown": 5950,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 122256,
+              "after_miss": 5524,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 48,
+              "first": 5524,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 5194,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "400": {
+            "additional": {
+              "after_every_excerpt": 28934,
+              "after_miss": 3404,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 12,
+              "facts": 68,
+              "first": 3404,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 2,
+              "shown": 3272,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 91900,
+              "after_miss": 8254,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 192,
+              "first": 8254,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 5,
+              "shown": 7924,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 123894,
+              "after_miss": 7162,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 48,
+              "first": 7162,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 6832,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "80": {
+            "additional": {
+              "after_every_excerpt": 26789,
+              "after_miss": 25139,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 3,
+              "facts": 68,
+              "first": 1031,
+              "full_views": 0,
+              "get_after_every_excerpt": 25758,
+              "get_after_miss": 24108,
+              "previews": 10,
+              "shown": 899,
+              "source": 25603,
+              "visible": 41
+            },
+            "commands": {
+              "after_every_excerpt": 86859,
+              "after_miss": 70245,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 7,
+              "facts": 192,
+              "first": 2581,
+              "full_views": 0,
+              "get_after_every_excerpt": 84278,
+              "get_after_miss": 67664,
+              "previews": 30,
+              "shown": 2251,
+              "source": 83887,
+              "visible": 114
+            },
+            "synthetic": {
+              "after_every_excerpt": 119131,
+              "after_miss": 5750,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 29,
+              "facts": 48,
+              "first": 2399,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 3351,
+              "previews": 10,
+              "shown": 2069,
+              "source": 116335,
+              "visible": 47
+            }
+          },
+          "800": {
+            "additional": {
+              "after_every_excerpt": 29808,
+              "after_miss": 4278,
+              "cases": 12,
+              "command_prefix": 132,
+              "complete": 12,
+              "facts": 68,
+              "first": 4278,
+              "full_views": 2,
+              "get_after_every_excerpt": 25530,
+              "get_after_miss": 0,
+              "previews": 1,
+              "shown": 4146,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 94662,
+              "after_miss": 11016,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 192,
+              "first": 11016,
+              "full_views": 5,
+              "get_after_every_excerpt": 83646,
+              "get_after_miss": 0,
+              "previews": 2,
+              "shown": 10686,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 127856,
+              "after_miss": 11124,
+              "cases": 30,
+              "command_prefix": 330,
+              "complete": 30,
+              "facts": 48,
+              "first": 11124,
+              "full_views": 0,
+              "get_after_every_excerpt": 116732,
+              "get_after_miss": 0,
+              "previews": 10,
+              "shown": 10794,
+              "source": 116335,
+              "visible": 48
+            }
+          },
+          "unlimited": {
+            "additional": {
+              "after_every_excerpt": 30536,
+              "after_miss": 6428,
+              "cases": 12,
+              "command_prefix": 84,
+              "complete": 12,
+              "facts": 68,
+              "first": 6428,
+              "full_views": 3,
+              "get_after_every_excerpt": 24108,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 6344,
+              "source": 25603,
+              "visible": 68
+            },
+            "commands": {
+              "after_every_excerpt": 94358,
+              "after_miss": 14699,
+              "cases": 30,
+              "command_prefix": 210,
+              "complete": 30,
+              "facts": 192,
+              "first": 14699,
+              "full_views": 6,
+              "get_after_every_excerpt": 79659,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 14489,
+              "source": 83887,
+              "visible": 192
+            },
+            "synthetic": {
+              "after_every_excerpt": 119868,
+              "after_miss": 36676,
+              "cases": 30,
+              "command_prefix": 210,
+              "complete": 30,
+              "facts": 48,
+              "first": 36676,
+              "full_views": 10,
+              "get_after_every_excerpt": 83192,
+              "get_after_miss": 0,
+              "previews": 0,
+              "shown": 36466,
+              "source": 116335,
+              "visible": 48
+            }
+          }
+        },
+        "flags": [
+          "--issues"
+        ],
+        "version": "0.5.0"
+      }
+    ]
+  },
+  "blocks": {
+    "projects": [
+      {
+        "counts": {
+          "blocks": 50,
+          "cheaper_old": 1934,
+          "combined": 1793,
+          "enclosing": 9189,
+          "excluded_files": 4,
+          "excluded_tasks": 8,
+          "files": 18,
+          "less": 20,
+          "more": 1,
+          "saved": 141,
+          "separate": 1955,
+          "tasks": 21,
+          "ties": 0,
+          "used_files": 6
+        },
+        "revision": "b25c87d7cb8d6a18a37fa12442b5f883f9e41741",
+        "repository": "psf/requests",
+        "tag": "v2.32.5"
+      },
+      {
+        "counts": {
+          "blocks": 35,
+          "cheaper_old": 1469,
+          "combined": 1395,
+          "enclosing": 12690,
+          "files": 24,
+          "less": 14,
+          "more": 1,
+          "saved": 74,
+          "separate": 1487,
+          "tasks": 15,
+          "ties": 0,
+          "used_files": 7
+        },
+        "revision": "7fff56f5172c48b6f3aedf17ee14ef5c2533dfd1",
+        "repository": "pallets/flask",
+        "tag": "3.1.1"
+      },
+      {
+        "counts": {
+          "blocks": 162,
+          "cheaper_old": 7019,
+          "combined": 6535,
+          "enclosing": 145568,
+          "files": 16,
+          "less": 60,
+          "more": 1,
+          "saved": 484,
+          "separate": 7034,
+          "tasks": 61,
+          "ties": 0,
+          "used_files": 13
+        },
+        "revision": "fd183b2ced1cb5857784fe7fb22f4982f671f098",
+        "repository": "pallets/click",
+        "tag": "8.2.1"
+      },
+      {
+        "counts": {
+          "blocks": 630,
+          "cheaper_old": 28016,
+          "combined": 26362,
+          "enclosing": 428829,
+          "files": 71,
+          "less": 212,
+          "more": 22,
+          "saved": 1654,
+          "separate": 28128,
+          "tasks": 241,
+          "ties": 7,
+          "used_files": 46
+        },
+        "revision": "8d99211f0ce3927eb7ee579f7b4f969da06dc787",
+        "repository": "pytest-dev/pytest",
+        "tag": "8.4.1"
+      },
+      {
+        "counts": {
+          "blocks": 451,
+          "cheaper_old": 21554,
+          "combined": 19927,
+          "enclosing": 278229,
+          "files": 40,
+          "less": 151,
+          "more": 2,
+          "saved": 1627,
+          "separate": 21579,
+          "tasks": 159,
+          "ties": 6,
+          "used_files": 22
+        },
+        "revision": "8a737e727ac5ab2f1d4cf5876720ed276dc8dc4b",
+        "repository": "psf/black",
+        "tag": "25.1.0"
+      },
+      {
+        "counts": {
+          "blocks": 590,
+          "cheaper_old": 28861,
+          "combined": 26889,
+          "enclosing": 604999,
+          "excluded_files": 3,
+          "excluded_tasks": 13,
+          "files": 104,
+          "less": 203,
+          "more": 5,
+          "saved": 1972,
+          "separate": 28943,
+          "tasks": 213,
+          "ties": 5,
+          "used_files": 49
+        },
+        "revision": "5f033e46c54fea1b59b6894d6527daf49475e690",
+        "repository": "pydantic/pydantic",
+        "tag": "v2.11.7"
+      }
+    ],
+    "total": {
+      "blocks": 1918,
+      "cheaper_old": 88853,
+      "combined": 82901,
+      "enclosing": 1479504,
+      "excluded_files": 7,
+      "excluded_tasks": 21,
+      "files": 273,
+      "less": 660,
+      "more": 32,
+      "saved": 5952,
+      "separate": 89126,
+      "tasks": 710,
+      "ties": 18,
+      "used_files": 143
+    }
+  },
+  "latency_ms_old_new": {
+    "count": [
+      {
+        "mean_cpu_ms": 1.0425,
+        "n": 180,
+        "p50_ms": 1.0214,
+        "p95_ms": 1.2949
+      },
+      {
+        "mean_cpu_ms": 1.0439,
+        "n": 180,
+        "p50_ms": 1.0092,
+        "p95_ms": 1.3096
+      }
+    ],
+    "full_get": [
+      {
+        "mean_cpu_ms": 1.7813,
+        "n": 180,
+        "p50_ms": 1.7742,
+        "p95_ms": 2.1262
+      },
+      {
+        "mean_cpu_ms": 1.7937,
+        "n": 180,
+        "p50_ms": 1.8288,
+        "p95_ms": 2.1149
+      }
+    ],
+    "preview": [
+      {
+        "mean_cpu_ms": 7.2775,
+        "n": 180,
+        "p50_ms": 7.3486,
+        "p95_ms": 7.9273
+      },
+      {
+        "mean_cpu_ms": 6.8786,
+        "n": 180,
+        "p50_ms": 6.9164,
+        "p95_ms": 7.5418
+      }
+    ],
+    "python_definition": [
+      {
+        "mean_cpu_ms": 3.5511,
+        "n": 180,
+        "p50_ms": 3.5998,
+        "p95_ms": 3.9967
+      },
+      {
+        "mean_cpu_ms": 3.569,
+        "n": 180,
+        "p50_ms": 3.6197,
+        "p95_ms": 4.0504
+      }
+    ],
+    "rust_source": [
+      {
+        "mean_cpu_ms": 2.5022,
+        "n": 180,
+        "p50_ms": 2.5344,
+        "p95_ms": 2.8498
+      },
+      {
+        "mean_cpu_ms": 2.1707,
+        "n": 180,
+        "p50_ms": 2.1946,
+        "p95_ms": 2.4834
+      }
+    ],
+    "short": [
+      {
+        "mean_cpu_ms": 0.9239,
+        "n": 180,
+        "p50_ms": 0.9075,
+        "p95_ms": 1.1687
+      },
+      {
+        "mean_cpu_ms": 0.9273,
+        "n": 180,
+        "p50_ms": 0.9184,
+        "p95_ms": 1.1657
+      }
+    ],
+    "unchanged": [
+      {
+        "mean_cpu_ms": 2.0177,
+        "n": 180,
+        "p50_ms": 2.0482,
+        "p95_ms": 2.3719
+      },
+      {
+        "mean_cpu_ms": 2.0291,
+        "n": 180,
+        "p50_ms": 2.0619,
+        "p95_ms": 2.3374
+      }
+    ],
+    "version": [
+      {
+        "mean_cpu_ms": 0.3829,
+        "n": 180,
+        "p50_ms": 0.3871,
+        "p95_ms": 0.5349
+      },
+      {
+        "mean_cpu_ms": 0.3867,
+        "n": 180,
+        "p50_ms": 0.3877,
+        "p95_ms": 0.5516
+      }
+    ]
+  },
+  "mcp": {
+    "0.4.1": {
+      "cat": 49251,
+      "eligible": 23,
+      "mcp_once_per_run": 5805,
+      "mcp_schema_every_time": 10782,
+      "protocol": "2025-11-25",
+      "rejected": 1,
+      "schema": 237,
+      "sed_known_lines": 4730,
+      "verified": 22,
+      "wins_including_schema": 22
+    },
+    "0.5.0": {
+      "cat": 49251,
+      "eligible": 23,
+      "mcp_once_per_run": 5800,
+      "mcp_schema_every_time": 10672,
+      "protocol": "2025-11-25",
+      "rejected": 1,
+      "schema": 232,
+      "sed_known_lines": 4730,
+      "verified": 22,
+      "wins_including_schema": 22
+    }
+  }
+}

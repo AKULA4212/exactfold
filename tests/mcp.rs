@@ -387,3 +387,61 @@ fn patch_selectors_read_only_the_requested_project_file() {
     assert!(!content(&list[2], true).contains("lib.rs"));
     assert!(!dir.file().exists());
 }
+
+#[test]
+fn exact_block_lists_use_one_revision_and_fail_as_a_unit() {
+    let dir = Sandbox::new();
+    let raw = format!("A\r\n{}\n🐢\nD\nE", "wait for next task ".repeat(70));
+    let rev = digest(&raw);
+    file(&dir, "code.txt", &raw);
+    let responses = run(
+        &dir,
+        &[
+            call(1, json!({"path":"code.txt","rev":rev,"lines":"5,3,1,3:4"})),
+            call(2, json!({"path":"code.txt","lines":"1:2,4","budget":80})),
+            call(3, json!({"path":"code.txt","lines":"3,7"})),
+            call(
+                4,
+                json!({"path":"code.txt","lines":"3,4","rev":"0000000000000000"}),
+            ),
+            call(5, json!({"path":"code.txt","chars":"1:1,2:3"})),
+        ],
+    );
+    assert_eq!(
+        content(&responses[0], false),
+        format!("[lines · rev={rev}]\n[L1]\nA\r\n[L3:5]\n🐢\nD\nE")
+    );
+    for row in &responses[1..] {
+        let err = content(row, true);
+        assert!(!err.contains('🐢') && !err.contains("wait for next task"));
+    }
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn issue_excerpts_are_revision_bound_without_creating_snapshots() {
+    let dir = Sandbox::new();
+    let data = "task complete\n".repeat(120) + "error: no input provided\n";
+    file(&dir, "build.log", &data);
+    let rev = digest(&data);
+    let rows = run(
+        &dir,
+        &[
+            call(1, json!({"path":"build.log","issues":true,"rev":rev})),
+            call(2, json!({"path":"build.log","issues":true,"outline":true})),
+            call(3, json!({"path":"build.log","issues":true,"lines":"2"})),
+            call(4, json!({"path":"build.log","issues":1})),
+        ],
+    );
+    let out = content(&rows[0], false);
+    assert!(
+        out.contains(&format!("rev={rev}"))
+            && out.contains("no input provided")
+            && !out.contains("exactfold get")
+    );
+    assert!(out.contains("[L119:121]"));
+    for row in &rows[1..] {
+        assert!(!content(row, true).contains("no input provided"));
+    }
+    assert!(!dir.file().exists());
+}

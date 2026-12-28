@@ -4,8 +4,8 @@ use crate::{Row, count, quote, rank, text};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-const SEED: usize = 9;
-const MAX_SPAN: usize = 192;
+const SEED: usize = 6;
+const MAX_SPAN: usize = 256;
 const MAX_KEYS: usize = 24_000;
 // Prefer non-letter marks. Letters could disappear into identifiers, and
 // checkmarks could make failing tests look successful. Skip marks already
@@ -16,8 +16,28 @@ fn word(b: u8) -> bool {
     !b.is_ascii() || b.is_ascii_alphanumeric() || b == b'_'
 }
 
+// Keep a decimal separator and both adjacent digits together. This also
+// protects dotted versions. Reject both possible cuts (1|.2 and 1.|2)
+// during nomination and when checking each individual occurrence.
 fn boundary(s: &str, i: usize) -> bool {
-    i == 0 || i == s.len() || !word(s.as_bytes()[i - 1]) || !word(s.as_bytes()[i])
+    let b = s.as_bytes();
+    if i == 0 || i == b.len() {
+        return true;
+    }
+    let separator = |at: usize| {
+        at > 0
+            && at + 1 < b.len()
+            && matches!(b[at], b'.' | b',')
+            && b[at - 1].is_ascii_digit()
+            && b[at + 1].is_ascii_digit()
+    };
+    (!word(b[i - 1]) || !word(b[i])) && !separator(i) && !separator(i - 1)
+}
+
+// Do not consume the separator immediately after a name or number.
+// Replacing ": field" in "12: field" by one mark would fuse it to 12.
+fn start_boundary(s: &str, at: usize) -> bool {
+    (at == 0 || !word(s.as_bytes()[at - 1])) && boundary(s, at)
 }
 
 // A common prefix can end in the middle of a Unicode scalar or an
@@ -39,14 +59,14 @@ fn common<'a>(a: &'a str, b: &str) -> Option<&'a str> {
     let phrase = a[..end].trim_end();
     (phrase.len() >= SEED
         && !phrase.contains(['\t', '\r'])
-        && phrase.chars().any(|c| c.is_alphabetic()))
+        && phrase.chars().any(|c| c.is_alphanumeric()))
     .then_some(phrase)
 }
 
 /// Prefixes are keyed by actual bytes. This table only nominates candidates.
 /// Exact allocation below verifies every occurrence and excludes overlaps.
 fn candidates(s: &str) -> Option<Vec<(usize, &str)>> {
-    let mut starts = HashMap::<[u8; SEED], &str>::new();
+    let mut starts = HashMap::<[u8; SEED], &str>::with_capacity((s.len() / 9).min(MAX_KEYS));
     let mut freq = HashMap::<&str, usize>::new();
     for row in s.split('\n') {
         if row.len() < SEED {
@@ -54,7 +74,7 @@ fn candidates(s: &str) -> Option<Vec<(usize, &str)>> {
         }
         let data = row.as_bytes();
         for i in 0..=data.len() - SEED {
-            if data[i].is_ascii_whitespace() || i > 0 && word(data[i - 1]) {
+            if data[i].is_ascii_whitespace() || !start_boundary(row, i) {
                 continue;
             }
             if starts.len() >= MAX_KEYS {
@@ -80,12 +100,12 @@ fn candidates(s: &str) -> Option<Vec<(usize, &str)>> {
         return None;
     }
     choices.sort_unstable_by(|a, b| b.cmp(a));
-    choices.truncate(48);
+    choices.truncate(96);
     let mut ranked = choices
         .into_iter()
         .filter_map(|(_, chunk, n)| {
             let score = (count(chunk).saturating_sub(1) * n).saturating_sub(6);
-            (score >= 6).then_some((score, chunk))
+            (score >= 5).then_some((score, chunk))
         })
         .collect::<Vec<_>>();
     ranked.sort_unstable_by(|a, b| b.cmp(a));
@@ -138,7 +158,7 @@ pub fn phrases(s: &str) -> Option<String> {
         let mut positions = Vec::new();
         for (start, _) in s.match_indices(phrase) {
             let end = start + phrase.len();
-            if boundary(s, start) && boundary(s, end) && !used[start..end].contains(&true) {
+            if start_boundary(s, start) && boundary(s, end) && !used[start..end].contains(&true) {
                 positions.push(start);
             }
         }

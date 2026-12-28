@@ -15,7 +15,7 @@ fail() { say "$1" "$2" >&2; exit 1; }
 program=${1-}
 if [[ -z "$program" ]]; then program=$(type -P exactfold || true); fi
 [[ -f "$program" && -x "$program" ]] ||
-    fail 'Pass the path to ExactFold 0.4.1 or later.' 'Укажите путь к ExactFold 0.4.1 или новее.'
+    fail 'Pass the path to ExactFold 0.5.0 or later.' 'Укажите путь к ExactFold 0.5.0 или новее.'
 program=$(realpath -- "$program")
 work=$(mktemp -d -- /tmp/exactfold-tour.XXXXXXXXXX)
 readonly work
@@ -27,8 +27,8 @@ ef() {
 }
 version=$(ef --version)
 ef --help > options
-grep -Fq -- '--changes' options ||
-    fail 'Update to ExactFold 0.4.1 or later.' 'Обновите ExactFold до версии 0.4.1 или новее.'
+grep -Fq -- '--issues' options ||
+    fail 'Update to ExactFold 0.5.0 or later.' 'Обновите ExactFold до версии 0.5.0 или новее.'
 tokens() {
     local file count sum=0
     for file in "$@"; do
@@ -88,19 +88,25 @@ for ((i=1; i<=450; i++)); do
 done > log
 printf '%s\n' 'echo 1 >>runs' 'cat log >&2' 'exit 17' > check.sh
 code=0
-ef run -b 160 -- bash check.sh > preview || code=$?
+ef run --issues -b 160 -- bash check.sh > preview || code=$?
 [[ $code == 17 ]] || fail 'Unexpected exit status' 'Неожиданный код выхода'
 grep -Fq 'FATAL check failed at server.rs:72' preview
 size=$(tokens preview)
 (( size <= 160 ))
-ef get last 237:237 > detail
-sed -n '237p' log | cmp - detail
+ef get last 224:225,248 > detail
+{
+    printf '[L224:225]\n'
+    sed -n '224,225p' log
+    printf '[L248]\n'
+    sed -n '248p' log
+} | cmp - detail
 check_original log
 [[ $(cat runs) == 1 ]]
-row 'Failed test, preview + one line' 'Ошибка, обзор и одна строка' \
+row 'Failed check and two follow-up blocks' 'Ошибка и два фрагмента журнала' \
     "$(tokens log)" "$(tokens preview detail)" \
-    'bash check.sh' $'exactfold run -b 160 -- bash check.sh\nexactfold get last 237:237'
+    'bash check.sh' $'exactfold run --issues -b 160 -- bash check.sh\nexactfold get last 224:225,248'
 
+grep -F 'FATAL check' preview | evidence
 evidence < detail
 # 3. A text patch with two replacements and real hunk coordinates.
 cat > edit.diff <<'PATCH'

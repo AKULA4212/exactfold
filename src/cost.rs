@@ -21,7 +21,7 @@ pub(super) const PIPE: &str = " | exactfold";
     name = "exactfold cost",
     bin_name = "exactfold cost",
     about = "Compare actual view sizes and modeled readback cost without saving the input.",
-    after_help = "The full and capped views are always measured independently of past calls. Add -q, -s, --pointer, --changes or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
+    after_help = "The full and capped views are always measured independently of past calls. Add --issues, -q, -L, -s, --pointer, --changes or --outline to compare a targeted view as well. Positive net values mean less text after a modeled pipe suffix. Negative values mean the original is cheaper. No filenames, input text or query values appear in the report."
 )]
 struct Cost {
     /// Compare these views at this token ceiling, including any retrieval header.
@@ -30,7 +30,10 @@ struct Cost {
     /// Compare a case-insensitive, literal search. Repeat for OR.
     #[arg(short = 'q', value_name = "TEXT", group = "focus")]
     query: Vec<String>,
-    /// Context lines for literal matches and previews.
+    /// Compare diagnostic excerpts and test summaries.
+    #[arg(long, group = "focus")]
+    issues: bool,
+    /// Context lines for literal matches, --issues and previews.
     #[arg(short = 'C', value_name = "N", default_value_t = 2)]
     context: usize,
     /// Compare a code or document outline.
@@ -51,6 +54,15 @@ struct Cost {
     /// Override filename-based language detection for an outline or symbol.
     #[arg(long, value_enum)]
     lang: Option<Language>,
+    /// Compare exact line blocks. Use a larger budget if they do not fit.
+    #[arg(
+        short = 'L',
+        long,
+        group = "focus",
+        value_name = "LIST",
+        conflicts_with = "demo"
+    )]
+    lines: Option<String>,
     /// Compare a JSON Pointer selection.
     #[arg(long, group = "focus", value_name = "PATH", conflicts_with = "demo")]
     pointer: Option<String>,
@@ -157,8 +169,12 @@ impl Cost {
             if self.related {
                 flags.push_str(" --related");
             }
+        } else if self.issues {
+            flags.push_str(" --issues");
         } else if self.changes {
             flags.push_str(" --changes");
+        } else if let Some(lines) = &self.lines {
+            write!(flags, " -L {lines}").unwrap();
         } else if let Some(pointer) = &self.pointer {
             write!(flags, " --pointer {}", quoted(pointer)).unwrap();
         } else {
@@ -190,12 +206,14 @@ impl Cost {
             let source = input::read(self.file.as_deref().unwrap_or("-"))?;
             return super::replay::single(&source, self.budget, self.json);
         }
-        if self.demo && self.query.is_empty() {
+        if self.demo && self.query.is_empty() && !self.issues {
             self.query.push("FATAL".into());
         }
         let filename = self.file.as_deref().unwrap_or("-");
         let lang = self.lang.or_else(|| Language::from_path(filename));
-        let focused = self.changes
+        let focused = self.issues
+            || self.changes
+            || self.lines.is_some()
             || self.outline
             || !self.symbol.is_empty()
             || !self.query.is_empty()
@@ -214,6 +232,8 @@ impl Cost {
             related: self.related,
             pointer: self.pointer.clone(),
             changes: self.changes,
+            issues: self.issues,
+            lines: self.lines.clone(),
             budget: Some(self.budget),
             ..Default::default()
         };

@@ -30,6 +30,7 @@ def validate(archive: Path, folder: Path):
         # Native executables are run below. Trust only verified builds.
         tar.extractall(folder, filter="data")
     files = folder / name
+    assert (files / "tour.sh").is_file()
     assert (files / "skills/exactfold/SKILL.md").is_file()
     assert (files / "skills/exactfold/agents/openai.yaml").is_file()
     assert (files / "RUST-COPYRIGHT.html").stat().st_size > 10000

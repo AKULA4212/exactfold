@@ -270,3 +270,64 @@ fn pytest_does_not_spend_every_token_on_one_giant_summary_row() {
         assert!(out.contains(fact), "{fact}: {out}");
     }
 }
+
+#[test]
+fn pytest_first_locations_and_messages_beat_shared_dependency_frames() {
+    let mut input = "========================= FAILURES =========================\n".to_owned();
+    let mut summary = "=============== short test summary info ===============\n".to_owned();
+    for (name, line, reason) in [
+        ("test_queue", 12, "over capacity"),
+        ("test_open", 23, "missing basket"),
+        ("test_widgets", 34, "unknown label"),
+    ] {
+        input.push_str(&format!("_______________________________ {name} _______________________________\nservice.py:{line}: \n"));
+        for i in 0..15 {
+            input.push_str(&format!(
+                "/usr/lib/example/dependency/module.py:{i}: in layer_{i}\n"
+            ));
+        }
+        input.push_str(&format!("E   ValueError: {reason}\n"));
+        summary.push_str(&format!("FAILED service.py::{name} - ValueError: ...\n"));
+    }
+    input.push_str(&summary);
+    input.push_str("3 failed, 12 passed in 0.1s\n");
+    let out = preview(&input, 190);
+    for marker in [
+        "test_queue",
+        "test_open",
+        "test_widgets",
+        "service.py:12",
+        "service.py:23",
+        "service.py:34",
+        "over capacity",
+        "missing basket",
+        "unknown label",
+        "3 failed, 12 passed",
+    ] {
+        assert!(out.contains(marker), "missing {marker} in {out}");
+    }
+    assert!(out.contains("clipped") && out.contains("…test_"));
+}
+
+#[test]
+fn pytest_large_messages_share_the_remaining_budget() {
+    let mut report = "================= FAILURES =================\n".to_owned();
+    let mut summary = "============== short test summary info ==============\n".to_owned();
+    for i in 1..=3 {
+        let name = format!("test_worker_{i}");
+        report.push_str(&format!("___________ {name} ___________\nservice.py:{i}: in {name}\nE   AssertionError: actual={i}72 expected={i}97 diagnostics {}\n", "worker received more input ".repeat(100)));
+        summary.push_str(&format!(
+            "FAILED service.py::{name} - AssertionError: ...\n"
+        ));
+    }
+    report.push_str(&summary);
+    report.push_str("3 failed in 0.1s\n");
+    let out = preview(&report, 190);
+    for i in 1..=3 {
+        assert!(
+            out.contains(&format!("actual={i}72 expected={i}97")),
+            "{out}"
+        );
+    }
+    assert!(out.contains("3 failed"));
+}

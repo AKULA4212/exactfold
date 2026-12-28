@@ -2,7 +2,7 @@
 # Install from a downloaded and verified Linux release archive.
 set -euo pipefail
 umask 077
-version=0.4.1
+version=0.5.0
 fail() { printf 'exactfold: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Run bash install.sh in the extracted release to install for this user.' \
@@ -27,7 +27,7 @@ entry=$bin/exactfold
 target=$release/exactfold
 # The optional skill is just a reference copy here. Nothing is installed
 # into an agent discovery directory or a shell startup file.
-docs=(install.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
+docs=(install.sh tour.sh README.md README.ru.md MCP.md BUILD.md BENCHMARKS.md THIRD_PARTY.txt
     benchmarks/README.md skills/exactfold/SKILL.md skills/exactfold/agents/openai.yaml
     RUST-COPYRIGHT.html)
 command -v flock >/dev/null || fail 'flock from util-linux is required.'
