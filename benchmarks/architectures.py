@@ -46,7 +46,13 @@ def exercise(home: Path, commands):
         calls += 1
         return trials[0][0]
 
-    assert verify("--version").strip() == b"0.5.1"
+    manifest = Path(__file__).resolve().parents[1] / "Cargo.toml"
+    version = next(
+        line.split('"')[1]
+        for line in manifest.read_text().splitlines()
+        if line.startswith('version = "')
+    )
+    assert verify("--version").strip() == version.encode()
     verify("cost", "--demo", "--sweep", "--json")
     verify("cost", "--demo", "--sweep", "--html")
     verify("cost", "--sweep", "-b", "521", "--json", raw=b"some text\n")
@@ -98,6 +104,91 @@ def exercise(home: Path, commands):
     )
     verify("run", "--delta", "--", "/usr/bin/printf", "hello")
     assert b"unchanged" in verify("run", "--delta", "--", "/usr/bin/printf", "hello")
+    # Preview receipts are scoped to the mode, context, budget and ID.
+    raw = "".join(
+        f"{n} {n * n} {n * 27} {n * 3127:08X} λ{n}\n" for n in range(120)
+    ).encode()
+    sid = hashlib.sha256(raw).hexdigest()[:16]
+    verify("save", raw=raw)
+    verify("get", sid, "--after-preview", "400", status=2)
+    assert verify("-b", "400", raw=raw).startswith(b"[preview ")
+    assert verify("get", sid, "--after-preview", "400").startswith(b"[rest ")
+    verify("get", "last", "--after-preview", "400", status=2)
+    verify("get", sid, "--after-preview", "400", "-C", "0", status=2)
+    verify("get", sid, "--after-preview", "399", status=2)
+    verify("get", sid, "--issues", "--after-preview", "400", status=2)
+    assert verify("get", sid) == raw
+    verify("cost", "--sweep", "--json", raw=raw)
+    errors = "".join(
+        f"error: failed operation at step {n}\n" for n in range(92)
+    ).encode()
+    sid = hashlib.sha256(errors).hexdigest()[:16]
+    err = verify(
+        "run",
+        "--issues",
+        "-C",
+        "0",
+        "-b",
+        "180",
+        "--",
+        "/bin/sh",
+        "-c",
+        "cat; exit 93",
+        raw=errors,
+        status=93,
+    )
+    assert err.startswith(b"[preview ") and b"exit 93" in err
+    assert b"step 56" in verify(
+        "get", sid, "--issues", "--after-preview", "180", "-C", "0"
+    )
+    verify("get", sid, "--issues", "--after-preview", "180", status=2)
+    assert verify("get", sid) == errors
+    src = (
+        "def job():\n"
+        + "".join(f"    result({i})\n" for i in range(130))
+        + "    return 0\n"
+    )
+    sid = hashlib.sha256(src.encode()).hexdigest()[:16]
+    first = verify("--at", "51:5", "-b", "170", raw=src.encode())
+    title, body = first.split(b"\n", 1)
+    assert b"result(49)" in body
+    remaining = title.decode().split(" · rest ")[1].split()[0]
+    verify("get", sid, remaining)
+    assert verify("get", sid, "--at", "51:5", "-b", "170") == first
+    verify("get", sid, "--at", "51:80", status=2)
+    streaming = b"".join(
+        (
+            json.dumps(
+                {
+                    "event": "job",
+                    "payload": {
+                        "detail": "same path to a measured item",
+                        "counter": i,
+                        "amount": i * 2,
+                    },
+                }
+            )
+            + "\n"
+        ).encode()
+        for i in range(80)
+    )
+    hits = "".join(
+        f"tools/feature-a/handlers/long_module_{n // 3}.rs:{n + 1}:sample {chr(65 + n % 26)}\n"
+        for n in range(57)
+    ).encode()
+    numbers = "".join(
+        f"device_{chr(65 + i % 26)}_{i} calibrated offset for analogue voltage during operation = −.{i}mV\n"
+        for i in range(100, 145)
+    ).encode()
+    for prefix, data in [
+        (b"[JSONL templates ", streaming),
+        (b"[locations ", hits),
+        (b"[aliases ", numbers),
+    ]:
+        folded = verify("--independent", raw=data)
+        assert folded.startswith(prefix), folded[:100]
+        assert verify("get", hashlib.sha256(data).hexdigest()[:16]) == data
+    assert "−.123mV".encode() in folded
     verify("--count", raw=b"test\x00bad", status=2)
     verify("-b", "79", raw=b"", status=2)
     rng = random.Random(38907)
@@ -131,6 +222,11 @@ def exercise(home: Path, commands):
         needle = "a.c" if file.endswith(".patch") else "run"
         selected = verify("get", identifier, "-s", needle)
         assert needle.encode() in selected
+        if not file.endswith(".patch"):
+            line = "2:4" if file.endswith(".go") else "1:1"
+            direct = verify("--at", line, file)
+            assert needle.encode() in direct
+            assert verify("get", identifier, "--at", line) == direct
         assert verify("get", identifier) == text.encode()
     changes = verify("--changes", "a.patch")
     assert b"@@ -1 +1" in changes and b"-old\n+new" in changes
