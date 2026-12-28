@@ -197,3 +197,92 @@ fn keep_column_separators_next_to_a_word_or_number() {
     // Saving a handful of tokens by hiding column labels isn't enough.
     assert_eq!(view.mode, "raw");
 }
+
+#[test]
+fn signed_values_keep_their_signs_and_exponents_in_the_body() {
+    let source = (100..175)
+        .map(|n| {
+            format!(
+                "batch {n} calibrated measurement with baseline adjustment = -{n}.{n}e-{n} second reading +{n}E+{n} offset -.{n}ms\n"
+            )
+        })
+        .collect::<String>();
+    let view = phrases(&source).unwrap();
+    let body = view.split_once("--\n").unwrap().1;
+    for n in 100..175 {
+        for literal in [
+            format!("-{n}.{n}e-{n}"),
+            format!("+{n}E+{n}"),
+            format!("-.{n}ms"),
+        ] {
+            assert!(body.contains(&literal), "{literal}");
+        }
+    }
+    assert_eq!(decode(&view, &source), source);
+}
+
+#[test]
+fn keep_leading_decimal_marks_and_spaced_signs_in_the_body() {
+    for mark in [
+        ".",
+        " ,",
+        " -.",
+        "+,",
+        " -,",
+        "−.",
+        " −,",
+        "− ",
+        "- .",
+        "+\u{a0}",
+        "−\u{202f},",
+    ] {
+        let source = (100..145)
+            .map(|n| format!(
+                "device_{n} calibrated offset for analogue voltage during operation ={mark}{n}mV\n"
+            ))
+            .collect::<String>();
+        let view = phrases(&source).unwrap();
+        let body = view.split_once("--\n").unwrap().1;
+        for n in 100..145 {
+            let literal = format!("{mark}{n}mV");
+            assert!(body.contains(&literal), "{literal}");
+        }
+        assert_eq!(decode(&view, &source), source);
+    }
+}
+
+#[test]
+fn periodic_text_uses_long_disjoint_phrases_and_reproduces_the_tail() {
+    for chunk in ["a/b/", "a ", "component/index/src/main/"] {
+        let s = format!("{}extra", chunk.repeat(64 * 1024 / chunk.len()));
+        let body = phrases(&s).unwrap();
+        assert_eq!(decode(&body, &s), s);
+        assert!(count(&body) * 4 < count(&s));
+        assert_eq!(phrases(&s).as_ref(), Some(&body));
+    }
+}
+
+#[test]
+fn interleaved_templates_keep_rare_results_and_summary_intact() {
+    let mut source = String::new();
+    for i in 1..160 {
+        let kind = match (7 * i) % 4 {
+            0 => "dispatch to export destination",
+            1 => "dispatch to import staging",
+            2 => "dispatch to export staging",
+            _ => "apply post-processing",
+        };
+        source.push_str(&format!(
+            "worker{i} batch handler started operation {kind} for input {i}\n"
+        ));
+    }
+    let failure =
+        "FAILED: batch handler started operation dispatch to export staging for input 247\n";
+    source.push_str(failure);
+    source.push_str("159 passed, 1 failed in 0.12s\n");
+    let body = phrases(&source).unwrap();
+    assert!(body.contains(failure));
+    assert!(body.ends_with("159 passed, 1 failed in 0.12s\n"));
+    assert_eq!(decode(&body, &source), source);
+    assert!(count(&body) * 2 < count(&source));
+}

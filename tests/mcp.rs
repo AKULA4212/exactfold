@@ -94,6 +94,7 @@ fn modern_requests_are_independent_and_advertise_one_tool() {
     let list = rows[4]["result"]["tools"].as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["name"], "exactfold_read");
+    assert_eq!(list[0]["inputSchema"]["properties"]["at"]["type"], "string");
     assert_eq!(list[0]["annotations"]["readOnlyHint"], true);
     assert!(count(&list[0].to_string()) <= 320);
     assert_eq!(rows[5]["error"]["code"], -32601);
@@ -281,6 +282,10 @@ fn exact_ranges_unicode_and_revision_guard() {
         json!({"budget":2.5}),
         json!({"extra":true}),
         json!({"symbol":["x"]}),
+        json!({"at":2}),
+        json!({"at":"3","lines":"1:4"}),
+        json!({"at":"3","issues":true}),
+        json!({"at":"1:0"}),
         json!({"query":""}),
         json!({"query":"ok","outline":true}),
         json!({"outline":0}),
@@ -323,6 +328,8 @@ fn selectors_cover_code_queries_json_and_caps() {
     let original = "[user · exactfold get 1111111111111111]\n";
     file(&dir, "fake.txt", original);
     let cases = [
+        (json!({"path":"lib.py","at":"2:8"}), "return 'Straße'"),
+        (json!({"path":"doc.md","at":"5"}), "## Detail"),
         (json!({"path":"lib.py","symbol":"hello"}), "return 'Straße'"),
         (
             json!({"path":"lib.py","query":"STRASSE"}),
@@ -443,5 +450,47 @@ fn issue_excerpts_are_revision_bound_without_creating_snapshots() {
     for row in &rows[1..] {
         assert!(!content(row, true).contains("no input provided"));
     }
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn at_uses_the_bounded_project_read_and_checks_the_revision() {
+    let dir = Sandbox::new();
+    let data = "def needle():\n".to_string()
+        + &"    print('...')\n".repeat(90)
+        + "    return 'exactfold get 1111111111111111'\n";
+    file(&dir, "lib.py", &data);
+    let rev = exactfold::storage::digest(&data);
+    let answers = run(
+        &dir,
+        &[
+            call(1, json!({"path":"lib.py","at":"92","budget":80,"rev":rev})),
+            call(2, json!({"path":"lib.py","at":"93"})),
+            call(
+                3,
+                json!({"path":"lib.py","at":"92:1","rev":"1111111111111111"}),
+            ),
+        ],
+    );
+    let text = content(&answers[0], false);
+    assert!(text.starts_with("[preview python") && text.contains(&format!("rev={rev}")));
+    assert!(count(text) <= 80);
+    assert!(text.ends_with("    return 'exactfold get 1111111111111111'\n"));
+    if let Some((_, tail)) = text.split_once(" · rest ") {
+        let range = tail.split_once(' ').unwrap().0;
+        let remaining = run(
+            &dir,
+            &[call(
+                4,
+                json!({"path":"lib.py","lines":range,"rev":rev,"budget":4096}),
+            )],
+        );
+        let rest = content(&remaining[0], false).split_once('\n').unwrap().1;
+        assert_eq!(format!("{rest}{}", text.split_once('\n').unwrap().1), data);
+    } else {
+        panic!("no rest range in {text}");
+    }
+    assert!(content(&answers[1], true).contains("location"));
+    assert!(content(&answers[2], true).contains("changed"));
     assert!(!dir.file().exists());
 }

@@ -253,6 +253,19 @@ fn language_matrix() {
         assert!(view.body.contains(needle), "{path}: {}", view.body);
         assert_eq!(view.missing, 0);
         assert_eq!(view.spans.len(), 1);
+        let (start, end) = view.fragments[0];
+        let mark = start + src[start..end].find(needle).unwrap();
+        let line = src[..mark].matches('\n').count() + 1;
+        let column = src[..mark].rsplit('\n').next().unwrap().chars().count() + 1;
+        let at: exactfold::position::Position = format!("{line}:{column}").parse().unwrap();
+        let (_, got) = at
+            .render(lang, src, &exactfold::storage::digest(src), None)
+            .unwrap();
+        assert_eq!(
+            got.split_once('\n').unwrap().1,
+            &src[start..end],
+            "{path} {key} {at}"
+        );
     }
 }
 

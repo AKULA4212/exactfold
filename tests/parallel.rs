@@ -189,3 +189,101 @@ fn competing_pack_updates_advance_both_files_once() {
             + N * (exactfold::count(&x) + exactfold::count(&y))
     );
 }
+
+#[test]
+fn existing_snapshots_survive_simultaneous_schema_setup() {
+    let home = Sandbox::new();
+    let data = report(27);
+    home.ok(&["--baseline", "deploy"], &data);
+    let path = home.0.join("exactfold-v1/views.sqlite");
+    assert!(path.is_file());
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        // Simulate an older database without the optional metadata. Unrelated
+        // objects must never mask a missing table or a cleanup trigger.
+        db.execute_batch(
+            "DROP TRIGGER prune_costs;
+             DROP TRIGGER prune_language;
+             DROP TABLE token_counts;
+             DROP TABLE languages;
+             CREATE TABLE older_cache(name TEXT);
+             CREATE TABLE older_events(name TEXT);
+             PRAGMA user_version=47;",
+        )
+        .unwrap();
+    }
+    const N: usize = 8;
+    let start = Barrier::new(N);
+    std::thread::scope(|scope| {
+        for _ in 0..N {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(home.ok(&["get", "@deploy"], ""), data);
+            });
+        }
+    });
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = |query: &str| db.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("PRAGMA user_version"), 47);
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('token_counts','languages','prune_costs','prune_language','older_cache','older_events')"
+        ),
+        6
+    );
+    db.execute_batch("DROP TRIGGER prune_costs;").unwrap();
+    assert_eq!(home.ok(&["get", "@deploy"], ""), data);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='prune_costs'"),
+        1
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_blocked_pipe_holds_no_writer_lock_and_cannot_recreate_purged_receipts() {
+    use std::{
+        io::Read,
+        os::fd::AsRawFd,
+        process::{Command, Stdio},
+    };
+    let home = Sandbox::new();
+    let text = (0..4500)
+        .map(|n| format!("entry {n} {:09} / {}\n", n * 77, n * 81))
+        .collect::<String>();
+    let id = digest(&text);
+    home.ok(&["save"], &text);
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: the live descriptor is a pipe. F_SETPIPE_SZ takes one int.
+    let capacity = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+    assert!(capacity > 0);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_exactfold"))
+        .env_clear()
+        .env("CODEX_THREAD_ID", "test")
+        .env("XDG_RUNTIME_DIR", &home.0)
+        .current_dir(&home.0)
+        .args(["get", &id, "-b", "18000"])
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0; 9];
+    reader.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"[preview ");
+    assert!(child.try_wait().unwrap().is_none());
+    let receipts = || {
+        home.sql()
+            .query_row("SELECT count(*) FROM previews", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(receipts(), 0);
+    home.ok(&["purge"], "");
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert!(output.len() > capacity as usize);
+    assert_eq!(receipts(), 0);
+    home.bad(&["get", &id], b"");
+}

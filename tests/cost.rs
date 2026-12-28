@@ -59,6 +59,12 @@ fn compare(raw: &str, options: &[&str], budget: usize) {
 
 #[test]
 fn pipeline_and_readback_match_actual_views() {
+    compare(
+        &format!("def f():\n{}", "    call(4)\n".repeat(100)),
+        &["--at", "31:5"],
+        82,
+    );
+    compare("# A\nabc\n# B\ndef\n", &["--lang", "md", "--at", "4"], 112);
     let log = (0..1800)
         .map(|i| {
             if i == 115 {
@@ -426,4 +432,78 @@ fn rejecting_conflicting_selectors_does_not_require_draining_stdin() {
         &vec![b'x'; 2 * 1024 * 1024],
     );
     assert!(!s.file().exists());
+}
+
+#[test]
+fn reading_only_the_remainder_includes_its_command_and_each_fallback() {
+    let dir = Sandbox::new();
+    let log = (0..190)
+        .map(|n| format!("item {n:03} • {} = {:08x} units 🦀\n", n * 19, n * 3691))
+        .collect::<String>();
+    let other = "unchanged line repeated many times for direct folding\n".repeat(165);
+    let list = (0..180)
+        .map(|i| serde_json::json!({"n":i,"string":"hello"}))
+        .collect::<Vec<_>>();
+    let structured = serde_json::to_string(&list).unwrap();
+    let stream = [&log, &other, &structured]
+        .map(|s| serde_json::to_string(s).unwrap())
+        .join("\n");
+    let single = ledger(&dir, &["-b", "400", "-C", "0"], &log);
+    let total = ledger(&dir, &["--sweep", "-b", "400", "--replay", "-"], &stream);
+    assert!(!dir.file().exists());
+
+    let id = digest(&log);
+    dir.ok(&["--independent", "-b", "400", "-C", "0"], &log);
+    let r = dir.ok(&["get", &id, "--after-preview", "400", "-C", "0"], "");
+    let expected = count(&format!("exactfold get {id} --after-preview 400 -C 0")) + count(&r);
+    let a = &single["views"][1]["after_preview"];
+    assert_eq!(a["eligible"], 1);
+    assert_eq!(a["remainder_tokens"], expected);
+    assert_eq!(a["total_with_fallback"], expected);
+
+    for case in total["sweep"].as_array().unwrap() {
+        let cap = case["budget"].to_string();
+        let mut full = 0;
+        let mut with_remainder = 0;
+        let mut small_reopens = 0;
+        let mut eligible = 0;
+        let mut wins = 0;
+        let mut losses = 0;
+        for data in [&log, &other, &structured] {
+            let display = dir.ok(&["--independent", "-b", &cap], data);
+            if &display == data {
+                continue;
+            }
+            let key = digest(data);
+            let fee = count(&format!("exactfold get {key}")) + count(data);
+            full += fee;
+            if count(data) <= case["budget"].as_u64().unwrap() as usize {
+                small_reopens += fee;
+            }
+            if display.starts_with("[preview ")
+                && !display.lines().next().unwrap().contains("--pointer")
+            {
+                eligible += 1;
+                let next = dir.ok(&["get", &key, "--after-preview", &cap], "");
+                let rest =
+                    count(&format!("exactfold get {key} --after-preview {cap}")) + count(&next);
+                wins += usize::from(rest < fee);
+                losses += usize::from(rest > fee);
+                with_remainder += rest;
+            } else {
+                with_remainder += fee;
+            }
+        }
+        let row = &case["views"][1];
+        assert_eq!(row["full_restore_tokens"], full);
+        let after = &row["after_preview"];
+        assert_eq!(after["eligible"], eligible);
+        assert_eq!(after["smaller"], wins);
+        assert_eq!(after["larger"], losses);
+        assert_eq!(after["total_with_fallback"], with_remainder);
+        let large = &case["views"][2]["after_preview"];
+        assert_eq!(large["eligible"], eligible);
+        assert_eq!(large["remainder_tokens"], after["remainder_tokens"]);
+        assert_eq!(large["total_with_fallback"], with_remainder - small_reopens);
+    }
 }
