@@ -40,6 +40,7 @@ impl Default for Options<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Item {
     index: usize,
     text: String,
@@ -145,6 +146,135 @@ fn title(s: &str) -> Option<&str> {
     let body = s.trim_matches('_');
     let body = body.strip_prefix(' ')?.strip_suffix(' ')?;
     (!body.is_empty()).then_some(body)
+}
+
+/// A source example can take the last room before a compiler's next
+/// location or suggested replacement. At zero context, exchange only
+/// unmarked examples that --issues --after-preview can recover in full.
+fn compiler_details(
+    rows: &[Row],
+    ranked: &Ranking,
+    items: &[Item],
+    slack: usize,
+) -> Option<Vec<Item>> {
+    let text = |i: usize| rows[i].text.trim();
+    let evidence = |i: usize| ranked.marks[i].evidence;
+    let error = |t: &str| t.starts_with("error: ") || t.starts_with("error[");
+    let location = |t: &str| t.starts_with("--> ");
+    if items.iter().any(|r| r.clipped)
+        || !items.iter().any(|r| error(text(r.index)))
+        || !(1..rows.len()).any(|i| evidence(i) && location(text(i)) && error(text(i - 1)))
+    {
+        return None;
+    }
+    let source = |i: usize| {
+        text(i).split_once(" |").is_some_and(|(field, _)| {
+            let n = field.trim_end();
+            n == "LL" || !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    let marker = |i: usize| {
+        i < rows.len()
+            && text(i)
+                .strip_prefix('|')
+                .is_some_and(|v| v.trim_start().starts_with('+'))
+    };
+    // Keep the example carrying a compiler's operands. For a type error
+    // the highlighted line may be the only copy of the value supplied.
+    let annotated = |i: usize| {
+        marker(i + 1)
+            || rows
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .take(4)
+                .take_while(|(_, row)| {
+                    crate::input::strip_ansi(&row.text)
+                        .trim_start()
+                        .starts_with('|')
+                })
+                .any(|(j, _)| evidence(j))
+    };
+    let mut have = vec![false; rows.len()];
+    let mut spare = Vec::new();
+    let mut room = slack;
+    for r in items {
+        let i = r.index;
+        have[i] = true;
+        if evidence(i) && !ranked.marks[i].important() && source(i) && !annotated(i) {
+            let cost = count(&r.text);
+            spare.push((i, cost));
+            room += cost;
+        }
+    }
+    if room < 5 {
+        return None;
+    }
+    let literal = |i: usize| {
+        let row = &rows[i];
+        let raw = row.text.strip_suffix('\n').unwrap_or(&row.text);
+        Item {
+            index: i,
+            text: format!("{}|{}\n", row.label, raw.strip_suffix('\r').unwrap_or(raw)),
+            clipped: false,
+            hit: false,
+            alert: ranked.marks[i].alert.is_some(),
+        }
+    };
+    let mut candidates = Vec::new();
+    // Bound extra work on long compiler logs. Consider each replacement
+    // and its insertion marker together. Prefer shorter complete details
+    // of equal priority, breaking ties in source order.
+    for &i in ranked.order.iter().take(256).filter(|&&i| evidence(i)) {
+        let t = text(i);
+        let class = if i > 0 && marker(i) && evidence(i - 1) && source(i - 1) {
+            0
+        } else if error(t) {
+            1
+        } else if location(t)
+            || t.strip_prefix('=')
+                .unwrap_or(t)
+                .trim_start()
+                .starts_with("help:")
+        {
+            2
+        } else {
+            continue;
+        };
+        let start = i - usize::from(class == 0);
+        let cost = (start..=i).filter(|&j| !have[j]).try_fold(0, |spent, j| {
+            if rows[j].text.len() > 4096 {
+                return None;
+            }
+            crate::tokens::within(&literal(j).text, room - spent).map(|n| spent + n)
+        });
+        if let Some(cost) = cost
+            && cost > 0
+        {
+            candidates.push((class, cost, start, i));
+        }
+    }
+    candidates.sort_unstable();
+    let mut extra = Vec::new();
+    for (_, cost, a, b) in candidates {
+        if cost <= room {
+            room -= cost;
+            extra.extend((a..=b).filter(|&j| !have[j]).map(literal));
+        }
+    }
+    if extra.is_empty() {
+        return None;
+    }
+    // Restore spare rows in their original priority order whenever possible.
+    for (i, cost) in spare {
+        if cost <= room {
+            room -= cost;
+        } else {
+            have[i] = false;
+        }
+    }
+    extra.extend(items.iter().filter(|r| have[r.index]).cloned());
+    Some(extra)
 }
 
 pub(crate) fn excerpt(
@@ -325,7 +455,19 @@ fn ranked_excerpt(
         }
     }
     let full = build(&items);
-    if count(&full) <= limit {
+    let actual = count(&full);
+    if actual <= limit {
+        if opts.context == 0
+            && ranked.failure_evidence
+            && ranked.messages == 0
+            && (scope.is_empty() || scope.starts_with("exit ") || scope.starts_with("signal "))
+            && let Some(improved) = compiler_details(rows, ranked, &items, limit - actual)
+        {
+            let view = build(&improved);
+            if count(&view) <= limit {
+                return Ok((view, improved));
+            }
+        }
         return Ok((full, items));
     }
     let (mut low, mut high) = (0, items.len().saturating_sub(1));

@@ -357,6 +357,7 @@ pub struct Mark {
     pub hit: Option<usize>,
     pub alert: Option<usize>,
     pub footer: bool,
+    pub evidence: bool,
     severe: bool,
 }
 impl Mark {
@@ -403,6 +404,7 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
             alert: info.map(|v| v.0),
             severe: info.is_some_and(|v| v.1),
             footer: false,
+            evidence: false,
         });
     }
     let mut groups: [Vec<usize>; 10] = Default::default();
@@ -461,6 +463,9 @@ pub fn rank(rows: &[Row], terms: &[String], context: usize, changed: bool) -> Ra
         Vec::new()
     };
     let failure_evidence = !queue.is_empty();
+    for &i in &queue {
+        marks[i].evidence = true;
+    }
     let messages = queue
         .iter()
         .filter(|&&i| rows[i].text.starts_with("E "))

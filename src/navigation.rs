@@ -126,7 +126,7 @@ impl Language {
         s: &'a str,
         names: &[String],
         related: bool,
-        focus: Option<(usize, usize)>,
+        focus: Option<&[(usize, usize)]>,
     ) -> Result<Index<'a>> {
         #[cfg(not(feature = "syntax"))]
         let _ = focus;

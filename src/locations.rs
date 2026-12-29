@@ -1,4 +1,4 @@
-//! Repeated path prefixes in search results. The header defines one local
+//! Repeated paths in search results and file listings. The header defines a
 //! rule: a bare N: inherits the previous path. Every line, including an
 //! unterminated last one, keeps its original number, columns and payload.
 //! A literal bare number anywhere in the input disables this candidate.
@@ -131,7 +131,7 @@ pub fn fold(source: &str) -> Option<String> {
             && at - anchor < MAX_DISTANCE
             && !text::protect(row)
             // Launcher messages such as "npm ERR!" match at column one.
-            && crate::evidence::extra_failure(payload).is_none()
+            && !crate::evidence::launcher_failure(payload)
         {
             result.push_str(&source[start..at]);
             start = at + prefix.len();
@@ -148,4 +148,225 @@ pub fn fold(source: &str) -> Option<String> {
     }
     result.push_str(&source[start..]);
     Some(result)
+}
+
+/// A list of paths can share one directory without repeating it on
+/// every line. The marker is deliberately different from a real ./ or ~/.
+/// Leave every directory change and every possible diagnostic explicit.
+fn directories(s: &str) -> Option<String> {
+    if !s.contains('/') || s.contains(['=', '\t', '\x1b', '\\', ';', '"', '|', '<', '>', '`']) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut last = "";
+    let (mut anchor, mut depth) = (0, 0);
+    let (mut count, mut nested, mut files) = (0, 0, 0);
+    let (mut start, mut at) = (0, 0);
+    for row in s.split_inclusive('\n') {
+        let path = row
+            .strip_suffix("\r\n")
+            .or_else(|| row.strip_suffix('\n'))
+            .unwrap_or(row);
+        if path.is_empty()
+            || path != path.trim()
+            || path.len() > MAX_DISTANCE
+            || path.starts_with(['+', '-', '#', '*'])
+            || path.ends_with('/')
+            || path.split('/').next()?.contains(char::is_whitespace)
+            || path.contains("//")
+            || path.contains('\r')
+        {
+            return None;
+        }
+        let (dir, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+        count += 1;
+        nested += usize::from(!dir.is_empty());
+        files += usize::from(name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        }));
+        if dir.len() > 2
+            && dir == last
+            && depth < MAX_GROUP
+            && at - anchor < MAX_DISTANCE
+            && !text::protect(row)
+        {
+            out.push_str(&s[start..at]);
+            out.push_str("=/");
+            start = at + dir.len();
+            depth += 1;
+        } else {
+            anchor = at;
+            depth = 1;
+        }
+        last = dir;
+        at += row.len();
+    }
+    if start == 0 || count < 8 || nested * 2 < count || files < 3 {
+        return None;
+    }
+    out.push_str(&s[start..]);
+    Some(out)
+}
+
+/// A whole hit can recur at unrelated addresses. The legend maps a
+/// two-byte marker to its JSON-quoted text, never to its address. No such
+/// marker occurs in the source, so replacements can be read in any order.
+fn hits(s: &str, body: &str) -> Option<String> {
+    use std::{collections::HashMap, fmt::Write as _};
+    if s.contains('\x1b') {
+        return None;
+    }
+    let mut available = [true; 26];
+    for (i, _) in s.match_indices('@') {
+        if let Some(&v @ b'A'..=b'Z') = s.as_bytes().get(i + 1) {
+            available[(v - b'A') as usize] = false;
+        }
+    }
+    let mut names = (b'A'..=b'Z')
+        .zip(available)
+        .filter_map(|(name, free)| free.then_some(name as char));
+    struct Entry {
+        count: usize,
+        first: usize,
+        key: Option<char>,
+    }
+    let mut groups = HashMap::<&str, Entry>::new();
+    let mut rows = Vec::new();
+    let mut at = 0;
+    let folded = body.len() < s.len();
+    for row in body.split_inclusive('\n') {
+        // fold() declines literal bare rows, so each shortened hit has
+        // already passed both diagnostic checks. Only the full anchors
+        // require another path check. Preserve all address bytes.
+        let (payload, anchor) = if folded && let Some(hit) = after_number(row) {
+            (after_number(hit).unwrap_or(hit), false)
+        } else {
+            let (prefix, payload) = location(row)?;
+            if prefix
+                .split(['/', '\\'])
+                .next()?
+                .contains(char::is_whitespace)
+            {
+                return None;
+            }
+            (payload, true)
+        };
+        at += row.len();
+        let value = payload
+            .strip_suffix("\r\n")
+            .or_else(|| payload.strip_suffix('\n'))
+            .unwrap_or(payload);
+        if !(12..=256).contains(&value.len())
+            || value.contains('\r')
+            || (anchor && (text::protect(row) || crate::evidence::launcher_failure(payload)))
+        {
+            continue;
+        }
+        let pos = at - payload.len();
+        groups
+            .entry(value)
+            .or_insert(Entry {
+                count: 0,
+                first: pos,
+                key: None,
+            })
+            .count += 1;
+        rows.push((pos, value));
+    }
+    let mut ranked = Vec::new();
+    for (&value, entry) in &groups {
+        if entry.count < 2 {
+            continue;
+        }
+        // Estimate the benefit of replacing :text LF by :@A LF. The
+        // renderer always measures the complete legend and actual text.
+        let gross = crate::count(&format!(":{value}\n")).saturating_sub(3) * entry.count;
+        if gross <= 5 {
+            continue;
+        }
+        let quoted = crate::quote(value);
+        let cost = crate::count(&format!("@A = {quoted}\n"));
+        if gross > cost {
+            ranked.push((std::cmp::Reverse(gross - cost), entry.first, value, quoted));
+        }
+    }
+    ranked.sort_unstable_by_key(|r| (r.0, r.1));
+    let mut out = String::new();
+    for (_, _, value, quoted) in ranked.into_iter().take(16) {
+        let Some(name) = names.next() else {
+            break;
+        };
+        groups.get_mut(value)?.key = Some(name);
+        writeln!(out, "@{name} = {quoted}").unwrap();
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.push_str("--\n");
+    let mut start = 0;
+    for (pos, value) in rows {
+        if let Some(name) = groups[value].key {
+            out.push_str(&body[start..pos]);
+            out.push('@');
+            out.push(name);
+            start = pos + value.len();
+        }
+    }
+    out.push_str(&body[start..]);
+    Some(out)
+}
+
+/// Add alternatives only to complete, non-JSON input. Keep the current
+/// location layout eligible even when no dictionary beats its cost.
+pub(crate) fn alternative(s: &str, compact: Option<&str>) -> Option<(&'static str, String)> {
+    if !(300..=512 * 1024).contains(&s.len())
+        || !s.contains('\n')
+        || s.trim_start().starts_with(['[', '{'])
+    {
+        return None;
+    }
+    if s.contains(':') {
+        // Reject unrelated code before scanning for available labels.
+        if compact.is_none() {
+            location(s.split_once('\n')?.0)?;
+        }
+        Some(("hits", hits(s, compact.unwrap_or(s))?))
+    } else {
+        Some(("directories", directories(s)?))
+    }
+}
+
+#[test]
+fn decline_mixed_source_and_literal_marker_collisions() {
+    let files = (0..32)
+        .map(|i| format!("example/nested/directory/record-{i}.rs\n"))
+        .collect::<String>();
+    for literal in [
+        "=/literal.rs",
+        "part of a sentence",
+        "INFO reading /var/tmp/record.log",
+        "fn read() {",
+        "https://example.invalid/x",
+        "  indented",
+        "-src/file.rs",
+    ] {
+        assert!(
+            directories(&format!("{files}{literal}\n")).is_none(),
+            "{literal}"
+        );
+    }
+    let text = "common phrase from the ordinary corpus of reported results";
+    let block = (0..32)
+        .map(|i| format!("src/example.rs:{i}:{text}\n"))
+        .collect::<String>();
+    let reserved = ('A'..='Z').map(|c| format!("@{c}")).collect::<String>();
+    for row in [
+        format!("src/test.rs:52:{reserved}"),
+        "12:original bare row".into(),
+        "INFO /var/app.log:12:a log line".into(),
+        "src/test.rs:54:\x1b[32mgreen\x1b[m".into(),
+    ] {
+        let s = format!("{block}{row}\n");
+        assert!(alternative(&s, fold(&s).as_deref()).is_none());
+    }
 }

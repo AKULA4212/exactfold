@@ -4,7 +4,7 @@ use exactfold::{
     budget::{self, Options},
     count, input,
     navigation::Language,
-    position::Position,
+    position::Positions,
     render, repeat,
     storage::{self, Store, digest, unchanged},
     text,
@@ -65,9 +65,15 @@ struct Args {
     /// Select exact line blocks, e.g. 3,8:12,55. The entire result must fit the cap.
     #[arg(short = 'L', long, group = "mode", value_name = "LIST")]
     lines: Option<String>,
-    /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id.
-    #[arg(long, group = "mode", value_name = "PATH")]
-    pointer: Option<String>,
+    /// Select JSON by RFC 6901 pointer, e.g. /entries/1/id. Repeat for distinct fields.
+    #[arg(short, long, group = "mode", value_name = "PATH")]
+    pointer: Vec<String>,
+    /// Project the selected fields from each element of a JSON array. Use '' for the root.
+    #[arg(long, requires = "pointer", value_name = "PATH")]
+    each: Option<String>,
+    /// Skip N array elements, for example to continue a paged JSON result.
+    #[arg(long, requires = "each", value_name = "N")]
+    skip_rows: Option<usize>,
     /// Show the signed edits and file metadata in a Git patch, without unchanged lines.
     #[arg(long, group = "mode")]
     changes: bool,
@@ -77,9 +83,9 @@ struct Args {
     /// List code definitions, Markdown headings or files in a Git patch.
     #[arg(long, group = "mode")]
     outline: bool,
-    /// Innermost definition or Markdown section at a line, optionally a Unicode scalar column (both 1-based).
-    #[arg(long, group = "mode", value_name = "LINE[:COLUMN]")]
-    at: Option<Position>,
+    /// Enclosing definitions or Markdown sections at up to 64 comma-separated locations. Lines and Unicode scalar columns start at 1.
+    #[arg(long, group = "mode", value_name = "LINE[:COLUMN],...")]
+    at: Option<Positions>,
     /// Select a definition, Markdown heading or exact path in a Git patch. Repeat for OR.
     #[arg(short, long, group = "mode", value_name = "NAME")]
     symbol: Vec<String>,
@@ -318,7 +324,7 @@ impl Args {
             || self.changes
             || self.at.is_some()
             || self.lines.is_some()
-            || self.pointer.is_some()
+            || !self.pointer.is_empty()
             || self.against.is_some()
             || !self.query.is_empty()
             || self.outline
@@ -388,10 +394,16 @@ impl Args {
         if self.changes {
             return render::git_changes(s, id, self.budget).map(Some);
         }
-        if let Some(path) = &self.pointer {
-            return render::json_selection(s, id, path, self.budget, header).map(Some);
+        if !self.pointer.is_empty() {
+            let paths = self.pointer.iter().map(String::as_str).collect::<Vec<_>>();
+            let fields = exactfold::json::Projection {
+                paths: &paths,
+                each: self.each.as_deref(),
+                skip: self.skip_rows.unwrap_or_default(),
+            };
+            return render::json_fields(s, id, fields, self.budget, header).map(Some);
         }
-        if let Some(at) = self.at {
+        if let Some(at) = &self.at {
             return at
                 .render(Language::infer(lang, s), s, id, self.budget)
                 .map(Some);
@@ -548,7 +560,7 @@ impl Args {
             || self.lines.is_some()
             || self.outline
             || !self.symbol.is_empty()
-            || self.pointer.is_some()
+            || !self.pointer.is_empty()
         {
             let lang = if self.changes {
                 Some(Language::Diff)

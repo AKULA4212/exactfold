@@ -60,6 +60,16 @@ fn starts(s: &str, prefix: &str) -> bool {
 }
 
 fn extra_plain(s: &str) -> Option<usize> {
+    launcher_plain(s).or_else(|| phrases::find(s))
+}
+
+/// Only for a suffix whose entire line already passed text::protect.
+/// The unanchored phrases have already been checked on the full line.
+pub(crate) fn launcher_failure(s: &str) -> bool {
+    crate::input::diagnostic_offset(s, launcher_plain).is_some()
+}
+
+fn launcher_plain(s: &str) -> Option<usize> {
     // Additional launcher formats which don't necessarily contain a word
     // such as "error". A zero exit or a clean TAP counter isn't a failure.
     static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
@@ -88,7 +98,7 @@ fn extra_plain(s: &str) -> Option<usize> {
     if line.starts_with("not ok ") || candidate && FAILURE.is_match(line) {
         return Some(s.len() - line.len());
     }
-    phrases::find(s)
+    None
 }
 
 #[derive(Default)]
@@ -583,6 +593,25 @@ mod tests {
         }
         check("Привет! Завершено. ❤️");
         check("");
+    }
+
+    #[test]
+    fn launcher_only_check_after_a_search_prefix_is_equivalent() {
+        for message in TERMS.iter().copied().chain([
+            "npm ERR! bad input",
+            "  \x1b[34mnot ok 2 - bad\x1b[m",
+            "Caused by: no config",
+            "process exited with code 7",
+            "done",
+        ]) {
+            let line = format!("src/example.log:32:4:{message}");
+            let full = crate::text::protect(&line);
+            assert_eq!(
+                full || launcher_failure(message),
+                full || extra_failure(message).is_some(),
+                "{message}"
+            );
+        }
     }
 
     #[test]

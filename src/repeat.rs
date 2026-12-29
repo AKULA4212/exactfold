@@ -66,7 +66,15 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
         return None;
     }
     let mut hidden = vec![false; n];
-    let mut protected: Vec<_> = rows.iter().map(|line| protect(line)).collect();
+    // A matched row, including one in the middle of a block, has a
+    // second position in this source or in history. The 12-entry cap
+    // cannot make a repeated fingerprint look unique. A unique row
+    // therefore stops every candidate without a diagnostic scan.
+    let mut protected: Vec<_> = rows
+        .iter()
+        .zip(&ids)
+        .map(|(line, id)| seen[id].len() == 1 || protect(line))
+        .collect();
     let base = n.saturating_sub(32);
     let tail: Vec<_> = rows[base..]
         .iter()
@@ -169,4 +177,26 @@ pub fn fold(s: &str, previous: &[Vec<Fingerprint>], salt: &[u8]) -> Option<Strin
         out.push_str(row);
     }
     Some(out)
+}
+
+#[test]
+fn unique_rows_stop_blocks_without_losing_matches_in_history() {
+    let a = "first source line with many fields ".repeat(9) + "\n";
+    let b = "second source line with more fields ".repeat(9) + "\n";
+    let block = format!("{a}{b}");
+    let gap = "unique separating line\n";
+    let current = format!("{block}{gap}{block}");
+    let view = fold(&current, &[], b"test").unwrap();
+    assert_eq!(view, format!("{block}{gap}[L4:5 = L1:2]\n"));
+
+    let prior = fingerprints(&lines(&block), b"test");
+    let later = format!("{block}{gap}");
+    let view = fold(&later, &[prior], b"test").unwrap();
+    assert!(view.starts_with("[L1:2 identical to recent output"));
+    assert!(view.ends_with(gap));
+
+    let alert = "ERROR: this repeated diagnostic must stay literal\n";
+    let current = format!("{a}{alert}{gap}{a}{alert}");
+    let view = fold(&current, &[], b"test").unwrap();
+    assert_eq!(view, format!("{a}{alert}{gap}[L4 = L1]\n{alert}"));
 }

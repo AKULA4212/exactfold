@@ -39,14 +39,14 @@ struct Cost {
     /// Compare a code or document outline.
     #[arg(long, group = "focus", conflicts_with = "demo")]
     outline: bool,
-    /// Compare the definition or Markdown section containing a source location.
+    /// Compare enclosing definitions or Markdown sections at up to 64 locations.
     #[arg(
         long,
         group = "focus",
-        value_name = "LINE[:COLUMN]",
+        value_name = "LINE[:COLUMN],...",
         conflicts_with = "demo"
     )]
-    at: Option<super::Position>,
+    at: Option<super::Positions>,
     /// Compare selection by definition name or heading.
     #[arg(
         short,
@@ -71,9 +71,21 @@ struct Cost {
         conflicts_with = "demo"
     )]
     lines: Option<String>,
-    /// Compare a JSON Pointer selection.
-    #[arg(long, group = "focus", value_name = "PATH", conflicts_with = "demo")]
-    pointer: Option<String>,
+    /// Compare a JSON Pointer selection. Repeat for distinct fields.
+    #[arg(
+        short,
+        long,
+        group = "focus",
+        value_name = "PATH",
+        conflicts_with = "demo"
+    )]
+    pointer: Vec<String>,
+    /// Project the selected fields from each element of a JSON array. Use '' for the root.
+    #[arg(long, requires = "pointer", value_name = "PATH")]
+    each: Option<String>,
+    /// Skip N array elements, for example to continue a paged JSON result.
+    #[arg(long, requires = "each", value_name = "N")]
+    skip_rows: Option<usize>,
     /// Compare all signed Git edits, subject to the selected cap.
     #[arg(long, group = "focus", conflicts_with = "demo")]
     changes: bool,
@@ -238,7 +250,7 @@ impl Cost {
             {
                 write!(flags, " --lang {}", l.as_str()).unwrap();
             }
-            if let Some(at) = self.at {
+            if let Some(at) = &self.at {
                 write!(flags, " --at {at}").unwrap();
             }
             if self.outline {
@@ -256,8 +268,16 @@ impl Cost {
             flags.push_str(" --changes");
         } else if let Some(lines) = &self.lines {
             write!(flags, " -L {lines}").unwrap();
-        } else if let Some(pointer) = &self.pointer {
-            write!(flags, " --pointer {}", quoted(pointer)).unwrap();
+        } else if !self.pointer.is_empty() {
+            if let Some(each) = &self.each {
+                write!(flags, " --each {}", quoted(each)).unwrap();
+            }
+            if let Some(n) = self.skip_rows {
+                write!(flags, " --skip-rows {n}").unwrap();
+            }
+            for pointer in &self.pointer {
+                write!(flags, " --pointer {}", quoted(pointer)).unwrap();
+            }
         } else {
             for term in &self.query {
                 write!(flags, " -q {}", quoted(term)).unwrap();
@@ -299,7 +319,7 @@ impl Cost {
             || self.outline
             || !self.symbol.is_empty()
             || !self.query.is_empty()
-            || self.pointer.is_some();
+            || !self.pointer.is_empty();
         let args = Args {
             file: "-".into(),
             query: self.query.iter().map(|q| text::fold_case(q)).collect(),
@@ -313,9 +333,11 @@ impl Cost {
             symbol: self.symbol.clone(),
             related: self.related,
             pointer: self.pointer.clone(),
+            each: self.each.clone(),
+            skip_rows: self.skip_rows,
             changes: self.changes,
             issues: self.issues,
-            at: self.at,
+            at: self.at.clone(),
             lines: self.lines.clone(),
             budget: Some(self.budget),
             ..Default::default()
