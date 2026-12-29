@@ -1,4 +1,66 @@
-# ExactFold 0.6.0 measurements
+# ExactFold 0.7.0 measurements
+
+[Interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.7.0/exactfold-0.7.0-benchmarks.html) · [Aggregate data](measurements-0.7.0.json) · [Reproduce the public checks](benchmarks/README.md#compare-060-with-070) · [Build guide](BUILD.md)
+
+**When does it help?** If you have several line numbers in the same file, ask for them together. If you only need two fields from a long array, name those fields. For a known short range, read the range directly. For a broad search, try `rg --heading` first.
+
+All costs here use `o200k_base`. Counts cover visible text. They cannot measure prompt caching, hidden messages, model replies, task success or subscription use. The workloads below overlap and have different baselines. Do not add the savings together.
+
+## Reading several locations in one file
+
+The test walks up to 120 first-parent steps in each of six public Python repositories. It groups targets by Git blob and requests at most 64 locations at a time. An independent Python syntax tree and a byte comparison check the required rows. Of 3,845 candidate edits, 12 were duplicates, 413 were singletons, 16 were excluded during parsing and 171 were refused. That leaves 3,233 locations in 524 groups, including 509 module-level line reads. The checks covered 67,422 distinct source rows across the groups.
+
+| How the caller reads the same targets | Command and reply tokens |
+|---|---:|
+| 0.6.0, one `get ID --at` per location | 1,603,392 |
+| 0.6.0, skip every call fully covered by previous rows | 660,731 |
+| 0.7.0, one batch per group | 613,589 |
+| 0.7.0, start at 400 tokens and finish the read | 648,648 |
+
+All 524 batches beat separate calls (61.73% overall). Against a caller that tracks coverage perfectly, 450 won (7.13% overall). A snapshot already exists on both sides. With a 400-token cap, 229 groups fit, 262 used `rest`, 15 retried without a recovery hint and 18 retried after a refusal. The last row includes those responses and retries.
+
+## Reading selected JSON fields
+
+The public scan found 723 distinct eligible blobs across the projects. It skipped 11 invalid inputs, 50 without a task and two refused inputs. A file can contribute more than one task. Both sides start with a retained snapshot and pay for read commands and replies.
+
+| Task | 0.6.0 | 0.7.0 | Cheaper cases |
+|---|---:|---:|---:|
+| First two object keys, separate calls vs one request | 153,368 | 150,094 | 647/660 |
+| Array parent vs two common fields per row | 359,755 | 176,934 | 100/101 |
+
+The 50.82% array reduction applies when the caller needs **only those fields**. Of 101 arrays, 100 came from `zerocopy` and one from `syn`. The validator checked 3,228 records. Paging at 400 tokens cost 202,124 tokens, including 392 pages and 11 oversized-row retries of the full selection. Use the original when you need every field.
+
+## Ordinary reads, search and readback
+
+| Output only | 0.6.0 | 0.7.0 | Shorter | Longer | Same |
+|---|---:|---:|---:|---:|---:|
+| 3,971 public inputs from 32 projects | 5,226,830 | 5,097,604 | 703 | 50 | 3,218 |
+| Same inputs, 400-token cap | 1,061,938 | 1,060,992 | 44 | 2 | 3,925 |
+| 6,212 local tool results | 4,051,187 | 4,011,097 | 582 | 36 | 5,594 |
+| Same local results, 400-token cap | 1,627,651 | 1,625,554 | 87 | 10 | 6,115 |
+
+Public inputs contained 5,882,456 tokens. On 535 ordinary reads the new view combined repeated blocks and aliases. The choice of view changes which earlier rows can be referenced later, so some later replies grew. Public previews fell from 1,981 to 1,976 and local previews from 2,794 to 2,782. A preview is partial even when its stored source is byte-exact.
+
+Across 402 plain search results (63,160 lines), output fell from 1,108,874 to 1,078,466 tokens. Plain `rg --heading` on this sample cost just 920,918 tokens before filtering. The separate 398-input JSON Lines comparison showed no change in total displayed tokens.
+
+The local set is a fixed private sample. Only aggregates are published. At a modeled 10% full reread rate among changed responses, charging pipeline commands and readbacks, savings against the original 4,307,060 tokens rose from 2.33% to 2.91%. At 400 tokens with missing rows fetched when possible, the corresponding figures were 53.71% and 53.74%. That scenario leaves other previews incomplete. The offline comparison lets you change the rate and inspect the range of possible readback costs.
+
+## Compiler diagnostics
+
+For 2,109 public Rust reports, `--issues -C 0 -b 400` retained 25,881 of 44,022 marked evidence rows on the first read, up from 25,708. Complete first reads rose from 1,546 to 1,554. The first responses cost slightly more (574,221 to 574,791 tokens). Following up with `--after-preview` covered all marked rows in both versions for a total of 956,526 and 956,347 tokens respectively. These are annotated rows, not a measure of how many bugs an agent could fix.
+
+## Runtime and release checks
+
+Each test ran both binaries on 4,369 public inputs including JSON Lines. Each binary ran three times per input after warm-up with recent history disabled. The order alternated. Values below are percentiles of per-input medians in milliseconds, including process startup. A separate ARM64 check overlapped part of the uncapped run. These figures describe a single machine under load.
+
+| Mode | p50, 0.6.0 | p50, 0.7.0 | p95, 0.6.0 | p95, 0.7.0 |
+|---|---:|---:|---:|---:|
+| Ordinary | 1.976 | 2.114 | 7.158 | 7.861 |
+| 400-token cap | 3.061 | 3.118 | 8.033 | 8.206 |
+
+The x86-64 build passed 287 tests in release mode and 287 in debug mode, plus 263 without default features. A subset of 78 tests ran on emulated ARM64. The two Linux builds agreed on 195 targeted checks and 13,811 paired CLI checks across 4,369 public inputs, including 589,505 reconstructed rows. The Python suite passed 94 tests. An independent tokenizer check found zero mismatches in 49,942 cases. The MCP tool schema grew from 232 to 282 tokens, which matters for very short sessions.
+
+## Earlier measurements for ExactFold 0.6.0
 
 [Interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-benchmarks.html) · [Aggregate data](measurements-0.6.0.json) · [Reproduce the public checks](benchmarks/README.md#compare-051-with-060) · [Build guide](BUILD.md)
 

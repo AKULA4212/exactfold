@@ -55,6 +55,15 @@ Each example is a tool argument object. Supply a relative `path` and at most one
 {"path":"response.json","pointer":"/items/0/name"}
 ```
 ```json
+{"path":"lib.rs","at":"42,69:4,72","budget":400}
+```
+```json
+{"path":"package.json","pointer":["/name","/version"]}
+```
+```json
+{"path":"response.json","each":"/items","pointer":["/id","/status"],"budget":400}
+```
+```json
 {"path":"large.json","chars":"151:310"}
 ```
 ```json
@@ -64,8 +73,10 @@ Each example is a tool argument object. Supply a relative `path` and at most one
 - No selector returns the full source if it fits. A `preview` is partial.
 - `outline` lists definitions, Markdown headings or Git patch sections with source ranges. `symbol` selects a name, heading or exact path as displayed in a .patch or .diff outline. A patch path selects text inside that file and never opens a second file. Language detection uses the filename. A numbered outline row like `~3|42-55 fn open` refers to source lines 42 through 55.
 - `at` is a string such as `"42"` or `"42:7"`. It asks for the innermost supported definition or Markdown section at that line and optional column. Both count from one. The column counts Unicode scalar values. An ambiguous line can require a column. Outside a definition you can receive `line only`. For a patch, select the path with `symbol`.
+- With 0.7+, `at` also accepts up to 64 comma-separated locations. The server validates all positions, returns overlapping spans once and fails if a multi-location result cannot include every requested row. Split the list on failure. A header may show only the number of locations.
 - If the header of a partial selection includes `rest 18:37`, request `"lines":"18:37"` on the same path and pass its previous `rev`. Split a long range into smaller requests if necessary. After a clipped fragment, repeat `at` with a larger budget or read the line directly. The CLI's `--after-preview` requires a local snapshot and is unavailable over MCP.
 - `query` searches for a case-insensitive literal with context. `pointer` selects a compact JSON value. These views and code selections can also produce a marked preview.
+- Give `pointer` up to 64 disjoint paths. One selects a value. Several select a keyed object. Add `each` to apply the paths to every member of an array. The empty string selects the root array. All rows must contain every field, including rows outside a page. A table has `columns` and `rows`. After a partial page, repeat the same arguments with the previous `rev` and the printed integer `skipRows`. Objects selected with several pointers and individual rows are never cut. Raise the budget or narrow the request if necessary.
 - `issues` selects likely diagnostics and test summaries. It may show a full file or a marked partial preview. The server sees a file and has no process exit status. Check important lines with the same `rev`.
 - `lines` accepts one line (`"42"`), a range (`"42:55"`), or a comma-separated list of up to 64 ranges. Lists produce labeled blocks in source order. Overlapping and adjacent ranges merge. Line endings are preserved.
 - `lines` and `chars` are one-based and inclusive. Characters are Unicode scalar values across the whole file, including CR and LF separately. These two selectors fail if out of bounds or over budget. They never clip an exact range.
