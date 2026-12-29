@@ -286,3 +286,80 @@ fn interleaved_templates_keep_rare_results_and_summary_intact() {
     assert_eq!(decode(&body, &source), source);
     assert!(count(&body) * 2 < count(&source));
 }
+
+fn repeated_rows() -> (String, String) {
+    let part = |verb: &str, n: usize, k: usize, m: usize| {
+        (0..n).map(|i|{
+        let first = char::from(b'A'+(i%26) as u8);
+        format!("{first}{verb} {} from the complete request object before merging the returned results with earlier values\n",i*i*k%m)
+    }).collect::<String>()
+    };
+    (part("parse", 25, 337, 1009), part("read", 30, 317, 827))
+}
+
+#[test]
+fn literal_dictionary_reconstructs_complete_block_addresses_and_diagnostics() {
+    let (a, b) = repeated_rows();
+    let failure = "ERROR: keep the complete request object before merging the returned results with earlier values";
+    for eol in ["\n", "\r\n"] {
+        let source = format!("{a}{b}{a}{failure}").replace('\n', eol);
+        let id = digest(&source);
+        let folded = exactfold::repeat::fold(&source, &[], b"test").unwrap();
+        let view = render::render(&source, &id, &[], b"test", &Options::default());
+        assert_eq!(view.mode, "repeat+aliases");
+        assert!(view.text.ends_with(failure));
+        assert!(view.text.contains("[L56:80 = L1:25]\n"));
+        assert_eq!(
+            decode(view.text.split_once('\n').unwrap().1, &source),
+            folded
+        );
+        assert!(view.shown < count(&folded) && view.shown < count(&phrases(&source).unwrap()));
+        let fits = render::bounded(
+            &source,
+            &id,
+            &[],
+            b"test",
+            Options {
+                view_budget: Some(view.shown),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fits.text, view.text);
+        let small = render::bounded(
+            &source,
+            &id,
+            &[],
+            b"test",
+            Options {
+                view_budget: Some(view.shown - 1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(small.shown < view.shown && small.text.contains(failure));
+    }
+}
+
+#[test]
+fn dictionary_cannot_rename_a_recent_hint_or_hide_a_literal_control_line() {
+    for insertion in ["", "◆", "[L4 = L2]", "\x1b[34mtest\x1b[0m"] {
+        let (a, b) = repeated_rows();
+        let a = a.replace("Dparse", &format!("{insertion}Dparse"));
+        let source = format!("{a}{b}");
+        let prior = vec![exactfold::repeat::visible(&a, "raw", &a, b"test")];
+        let id = digest(&source);
+        let view = render::render(&source, &id, &prior, b"test", &Options::default());
+        if insertion.is_empty() {
+            assert_eq!(view.mode, "repeat+aliases");
+            assert!(view.text.contains("[L2:24 identical to recent output]"));
+            let folded = exactfold::repeat::fold(&source, &prior, b"test").unwrap();
+            assert_eq!(
+                decode(view.text.split_once('\n').unwrap().1, &source),
+                folded
+            );
+        } else {
+            assert_ne!(view.mode, "repeat+aliases");
+        }
+    }
+}

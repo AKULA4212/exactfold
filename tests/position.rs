@@ -638,3 +638,255 @@ fn a_call_label_can_give_way_to_the_exact_block_at_the_budget_boundary() {
     assert!(partial.starts_with("[preview "));
     assert!(count(&partial) < lo);
 }
+
+#[test]
+fn one_snapshot_covers_reordered_duplicate_and_nested_locations() {
+    let dir = Sandbox::new();
+    let preface = "# preface\r\n";
+    let class = concat!(
+        "class Table:\r\n",
+        "    @classmethod\r\n",
+        "    def get(cls):\r\n",
+        "        return '✓'\r\n",
+        "    def next(self):\r\n",
+        "        return 2\r\n"
+    );
+    let tail = "def top():\n    return 3";
+    let src = format!("{preface}{class}\r\n# skip\n{tail}");
+    let out = dir.ok(&["--at", "11,5:17,2,7,5:17,1"], &src);
+    let id = digest(&src);
+    assert_eq!(
+        out,
+        format!(
+            "[python · at 1,2,5:17,7,11 · exactfold get {id}]\n[L1 line only]\n{preface}[L2:7]\n{class}[L10:11]\n{tail}"
+        )
+    );
+    assert_eq!(dir.ok(&["get", &id, "--at", "1,2,5:17,7,11"], ""), out);
+    assert_eq!(dir.ok(&["get", "last"], ""), src);
+    let single = dir.ok(&["get", &id, "--at", "5:17"], "");
+    assert_eq!(dir.ok(&["get", &id, "--at", "5:17,5:17"], ""), single);
+    let method = dir.ok(&["get", "last", "--at", "3,5:17,4"], "");
+    assert_eq!(
+        split(&method).1,
+        format!(
+            "[L3:5]\n{}",
+            &class["class Table:\r\n".len()..class.find("    def next").unwrap()]
+        )
+    );
+    assert_eq!(dir.ledger()["totals"]["ordinary_filter_delta"], 0);
+}
+
+#[test]
+fn invalid_batches_are_atomic_and_the_limit_counts_repetitions() {
+    let dir = Sandbox::new();
+    let src = "def f():\n    return '🦀'\n";
+    for bad in [
+        "1,", ",1", "1,,2", "1, 2", "1,2:0", "1,2:16", "1,3", "2,01", "1,2:3:4",
+    ] {
+        dir.bad(&["--at", bad], src.as_bytes());
+    }
+    let many = ["1"; 64].join(",");
+    dir.bad(&["--at", &format!("{many},1")], src.as_bytes());
+    let giant = format!(
+        "def f():\n    return '{}'\n\ndef g(): pass\n",
+        "☀".repeat(900)
+    );
+    dir.bad(&["--at", "2,4", "-b", "80"], giant.as_bytes());
+    assert!(!dir.file().exists());
+    let v = dir.ok(&["--at", &many], src);
+    assert_eq!(split(&v).1, src);
+    let ledger = dir.ledger();
+    dir.bad(&["get", "last", "--at", "1,3"], b"");
+    dir.bad(&["get", "last", "--at", "1,2", "1:2"], b"");
+    dir.bad(&["--at", "2,4", "-b", "80"], giant.as_bytes());
+    assert_eq!(dir.ledger(), ledger);
+    assert_eq!(dir.ok(&["get", "last"], ""), src);
+}
+
+#[test]
+fn batched_markdown_uses_the_saved_language_and_physical_heading_boundaries() {
+    let dir = Sandbox::new();
+    let first = "# Main\r\nbody\r\n> ## Child\r\n> text\n";
+    let last = "   # Last\r\nbody";
+    let src = format!("{first}# Skip\nother\n{last}");
+    let out = dir.ok(&["--lang", "md", "--at", "8,3:1,2"], &src);
+    assert_eq!(split(&out).1, format!("[L1:4]\n{first}[L7:8]\n{last}"));
+    assert_eq!(dir.ok(&["get", "last", "--at", "2,3:1,8"], ""), out);
+}
+
+#[test]
+fn batched_previews_cover_every_point_and_recover_exact_disjoint_blocks() {
+    let dir = Sandbox::new();
+    let mut src = String::new();
+    for line in 1..=201 {
+        match line {
+            1 => src.push_str("def first():\r\n"),
+            101 => src.push_str("# outside\n"),
+            102 => src.push_str("def second():\n"),
+            201 => src.push_str("    return 201"),
+            i => src.push_str(&format!("    print({i}, '🍀')\r\n")),
+        }
+    }
+    let rows = src.split_inclusive('\n').collect::<Vec<_>>();
+    let key = digest(&src);
+    for cap in [120, 200, 400, 800] {
+        let v = dir.ok(
+            &["--at", "185,15,12,185,51:6", "-b", &cap.to_string()],
+            &src,
+        );
+        assert!(count(&v) <= cap);
+        let (header, center) = split(&v);
+        assert!(header.starts_with("[preview python"));
+        assert!(!center.contains("outside"));
+        for i in [12, 15, 51, 185] {
+            assert!(center.contains(rows[i - 1]), "{header}");
+        }
+        let rest = header
+            .split_once(" · rest ")
+            .unwrap()
+            .1
+            .split_once(' ')
+            .unwrap()
+            .0;
+        let extra = dir.ok(&["get", &key, rest], "");
+        let mut seen = [false; 201];
+        for mut body in [center, &extra] {
+            while !body.is_empty() {
+                let (tag, text) = split(body);
+                let spec = tag.strip_prefix("[L").unwrap().strip_suffix(']').unwrap();
+                let (a, b) = exactfold::ranges::interval(spec).unwrap();
+                assert!(!seen[a - 1..b].iter().any(|&v| v));
+                seen[a - 1..b].fill(true);
+                body = text.strip_prefix(&rows[a - 1..b].concat()).unwrap();
+            }
+        }
+        assert!(!seen[100]);
+        assert_eq!(seen.iter().filter(|&&b| b).count(), 200);
+        assert_eq!(
+            dir.ok(
+                &[
+                    "get",
+                    &key,
+                    "--at",
+                    "12,15,51:6,185",
+                    "-b",
+                    &cap.to_string()
+                ],
+                ""
+            ),
+            v
+        );
+    }
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn minified_fragments_share_lines_without_leaking_unselected_siblings() {
+    let dir = Sandbox::new();
+    let a = "a(){return '🐋'}";
+    let skip = "hidden(){return 'omit'}";
+    let c = "c(){return 'শেষ'}";
+    let src = format!("class C{{{a}{skip}{c}}}\nfunction after() {{}}\n");
+    dir.bad(&["--lang", "js", "--at", "2,1"], src.as_bytes());
+    assert!(!dir.file().exists());
+    let left = "class C{".chars().count() + 1;
+    let right = left + a.chars().count() + skip.chars().count();
+    let at = format!("1:{right},1:{left},1:{}", left + 1);
+    let v = dir.ok(&["--lang", "js", "--at", &at], &src);
+    assert_eq!(
+        split(&v).1,
+        format!("[L1 fragment]\n{a}\n[L1 fragment]\n{c}")
+    );
+    let whole = dir.ok(&["get", "last", "--at", &format!("1:1,{at}")], "");
+    assert_eq!(split(&whole).1, format!("[L1]\nclass C{{{a}{skip}{c}}}\n"));
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn two_callback_scopes_use_one_index_and_exclude_the_intervening_test() {
+    let dir = Sandbox::new();
+    let case = "test('a', () => {\n  dispatch(() => { work(); });\n  expect(value).toBe(1);\n});\n";
+    let route = "api.get('/', () => {\n  reply();\n});\n";
+    let data = format!("{case}test('skip', () => {{}});\n{route}");
+    for lang in ["js", "ts", "tsx"] {
+        let result = dir.ok(&["--lang", lang, "--at", "2,7"], &data);
+        assert_eq!(split(&result).1, format!("[L1:4]\n{case}[L6:8]\n{route}"));
+    }
+}
+
+#[test]
+fn dense_targets_in_one_definition_share_one_label_even_under_pressure() {
+    let dir = Sandbox::new();
+    let src = format!("def f():\n{}", "    pass\n".repeat(240));
+    for (n, cap) in [(16, 100), (64, 260)] {
+        let coords = (2..2 + n)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let out = dir.ok(&["--at", &coords, "-b", &cap.to_string()], &src);
+        let (header, block) = split(&out);
+        assert!(count(&out) <= cap && header.starts_with("[preview "));
+        assert_eq!(block.matches("[L").count(), 1);
+        assert!(block.matches("    pass\n").count() >= n);
+        assert!(header.contains(" · rest "));
+    }
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn a_batch_with_partial_edges_never_restores_unselected_methods() {
+    let dir = Sandbox::new();
+    let data = format!(
+        "class A {{ target() {{\n{}}} skip() {{ unwanted(); }} }}\nfunction z() {{}}\n",
+        "    use(value);\n".repeat(100)
+    );
+    let out = dir.ok(&["--lang", "js", "--at", "50,103", "-b", "120"], &data);
+    assert!(out.starts_with("[preview "));
+    assert!(out.contains("use(value);") && out.contains("function z()"));
+    assert!(!out.contains("unwanted") && !out.contains(" · rest "));
+}
+
+#[test]
+fn tight_batches_retain_explicit_numbers_and_an_exact_recovery_hint() {
+    let dir = Sandbox::new();
+    let mut src = String::from("def run():\r\n");
+    let mut packed = String::new();
+    let mut coords = Vec::new();
+    let mut gaps = vec!["1".to_string()];
+    for i in 1..=16 {
+        let n = 2 * i;
+        coords.push(n.to_string());
+        let suffix = if i == 16 { "" } else { "\r\n" };
+        let row = format!("    work({i}){suffix}");
+        src.push_str(&row);
+        packed.push_str(&format!("{n}|{row}"));
+        if i < 16 {
+            src.push_str(&format!("    print('{}')\r\n", "☀".repeat(90)));
+            gaps.push((n + 1).to_string());
+        }
+    }
+    let id = digest(&src);
+    let rest = gaps.join(",");
+    let want =
+        format!("[preview python · 16 locations · rest {rest} · exactfold get {id}]\n{packed}");
+    let cap = count(&want);
+    let result = dir.ok(&["--at", &coords.join(","), "-b", &cap.to_string()], &src);
+    assert_eq!(result, want);
+    let omitted = dir.ok(&["get", &id, &rest], "");
+    assert_eq!(omitted.matches("print(").count(), 15);
+    assert!(!omitted.contains("work("));
+    let tighter = dir.ok(
+        &[
+            "get",
+            &id,
+            "--at",
+            &coords.join(","),
+            "-b",
+            &(cap - 1).to_string(),
+        ],
+        "",
+    );
+    assert!(count(&tighter) < cap);
+    assert_eq!(tighter.matches("work(").count(), 16);
+    assert!(!tighter.contains("print("));
+}
