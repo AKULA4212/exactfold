@@ -173,25 +173,78 @@ _PATH = re.compile(
 )
 
 
-def decode_locations(view, source):
-    _, body = view.split("\n", 1)
-    original = source.split("\n")
-    compact = body.split("\n")
-    if len(original) != len(compact):
-        raise AssertionError("Location view changed the line count")
+def expand_locations(body):
+    """Expand a displayed body without consulting the search output."""
     path = None
     depth = 0
-    for before, after in zip(original, compact, strict=True):
-        if _BARE.match(after):
-            if not path or depth >= 16 or path + after != before:
+    restored = []
+    for row in body.split("\n"):
+        if _BARE.match(row):
+            if not path or depth >= 16:
                 raise AssertionError("Invalid path reference")
+            row = path + row
             depth += 1
         else:
-            if after != before:
-                raise AssertionError("Unlabeled path change")
-            hit = _PATH.match(after)
+            hit = _PATH.match(row)
             path = hit.group(1) if hit else None
             depth = 1
+        restored.append(row)
+    return "\n".join(restored)
+
+
+def decode_locations(view, source):
+    _, body = view.split("\n", 1)
+    if expand_locations(body) != source:
+        raise AssertionError("Location expansion differs from original")
+
+
+def decode_hits(view, source):
+    """Expand whole hit texts and then the path prefixes on the display."""
+    legend, body = view.split("\n", 1)[1].split("\n--\n", 1)
+    names = {}
+    seen = collections.Counter()
+    for entry in legend.split("\n"):
+        name, encoded = entry.split(" = ", 1)
+        if not re.fullmatch("@[A-Z]", name) or name in names:
+            raise AssertionError("Invalid hit label")
+        value = json.loads(encoded)
+        if not isinstance(value, str) or "\n" in value or "\r" in value:
+            raise AssertionError("Expected one literal hit")
+        names[name] = value
+
+    def replace(match):
+        name = match[0]
+        if name in names:
+            seen[name] += 1
+            return names[name]
+        return name
+
+    expanded = re.sub(r"(?m)(?<=:)@[A-Z](?=\r?$)", replace, body)
+    if not 1 <= len(names) <= 16 or any(
+        name in source or seen[name] < 2 for name in names
+    ):
+        raise AssertionError("Ambiguous or unused hit legend")
+    if expand_locations(expanded) != source:
+        raise AssertionError("Hit expansion differs from original")
+
+
+def decode_directories(view, source):
+    _, body = view.split("\n", 1)
+    directory = ""
+    depth = 0
+    restored = []
+    for row in body.split("\n"):
+        if row.startswith("=/"):
+            if not directory or depth >= 16 or "/" in row[2:]:
+                raise AssertionError("Invalid directory reference")
+            row = directory + row[2:]
+            depth += 1
+        else:
+            directory = row[: row.rfind("/") + 1]
+            depth = 1
+        restored.append(row)
+    if "\n".join(restored) != source:
+        raise AssertionError("Directory expansion differs from original")
 
 
 def decode_table(view, source):
@@ -319,7 +372,7 @@ def decode_templates(view, source):
     return changed
 
 
-def decode_aliases(view, source):
+def expand_legend(view, source):
     legend, body = view.split("\n", 1)[1].split("--\n", 1)
     names = {}
     for row in legend.split("\n")[:-1]:
@@ -330,14 +383,91 @@ def decode_aliases(view, source):
         if not isinstance(value, str) or "\n" in value or value not in source:
             raise AssertionError("Invalid alias value")
         names[name] = value
-    if not 1 <= len(names) <= 6 or body.translate(str.maketrans(names)) != source:
+    if not 1 <= len(names) <= 6:
+        raise AssertionError("Invalid legend length")
+    return body.translate(str.maketrans(names))
+
+
+def decode_aliases(view, source):
+    if expand_legend(view, source) != source:
         raise AssertionError("Failed to expand the legend")
+
+
+class History:
+    """Independent literal antecedents. Keep only the last 24 eligible views."""
+
+    def __init__(self):
+        self.outputs = collections.deque(maxlen=24)
+
+    def remember(self, text, display):
+        if (
+            len(text) < 160
+            or not 2 <= text.count("\n") + int(not text.endswith("\n")) <= 2400
+        ):
+            return
+        if display == text:
+            lines = text.split("\n")
+        else:
+            if display.startswith("[preview "):
+                return
+            body = display.partition("\n")[2]
+            original = set(re.findall(r"[^\n]*\n|[^\n]+$", text))
+            shown = re.findall(r"[^\n]*\n|[^\n]+$", body)
+            if len(shown) > 2400:
+                return
+            lines = [row if row in original else None for row in shown]
+            if sum(len(s) for s in lines if s is not None) < 160:
+                return
+            self.outputs.append(lines)
+            return
+        self.outputs.append(
+            [s + "\n" for s in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
+        )
+
+    def verify(self, view, text):
+        """Check each repeated span against literal earlier text and its address."""
+        folded = expand_legend(view, text)
+        source = re.findall(r"[^\n]*\n|[^\n]+$", text)
+        direct = set()
+        pos = 0
+        repeat = 0
+        for row in re.findall(r"[^\n]*\n|[^\n]+$", folded):
+            mark = re.fullmatch(
+                r"\[L(\d+)(?::(\d+))?(?: = L(\d+)(?::(\d+))?| identical to recent output(?: · [^\n]*)?)\]\n",
+                row,
+            )
+            if not mark:
+                assert row == source[pos]
+                direct.add(pos)
+                pos += 1
+                continue
+            i = int(mark[1]) - 1
+            j = int(mark[2] or mark[1])
+            assert i == pos and i < j <= len(source)
+            block = source[i:j]
+            if mark[3]:
+                a = int(mark[3]) - 1
+                b = int(mark[4] or mark[3])
+                assert 0 <= a < b <= i and all(k in direct for k in range(a, b))
+                assert source[a:b] == block
+            else:
+                assert any(
+                    earlier[k : k + len(block)] == block
+                    for earlier in self.outputs
+                    for k, r in enumerate(earlier)
+                    if r == block[0]
+                )
+            repeat += 1
+            pos = j
+        assert pos == len(source) and repeat > 0
+        return repeat
 
 
 class Client:
     def __init__(self, path, work):
         self.binary = str(path.resolve(strict=True))
         self.work = str(work)
+        self.history = History()
         self.env = {
             "PATH": os.defpath,
             "LC_ALL": "C.UTF-8",
@@ -347,6 +477,8 @@ class Client:
         self.version = self.invoke("--version").decode().strip()
 
     def invoke(self, *args, data=b"", refusal=False):
+        if args == ("purge",):
+            self.history = History()
         result = subprocess.run(
             [self.binary, *args],
             input=data,
@@ -379,7 +511,7 @@ class Client:
         if "-b" in flags and n > int(flags[flags.index("-b") + 1]):
             raise AssertionError("Budget exceeded")
         locations = alias = preview = full_get = short_get = templates = 0
-        checked = reordered = 0
+        checked = reordered = hits = directories = combined = 0
         if out != raw:
             key = hashlib.sha256(raw).hexdigest()[:16]
             if key not in display.partition("\n")[0]:
@@ -412,10 +544,20 @@ class Client:
             if display.startswith("[locations "):
                 locations = 1
                 decode_locations(display, text)
+            if display.startswith("[hits "):
+                hits = 1
+                decode_hits(display, text)
+            if display.startswith("[directories "):
+                directories = 1
+                decode_directories(display, text)
             if display.startswith("[aliases "):
                 alias = 1
                 decode_aliases(display, text)
+            if display.startswith("[repeat+aliases "):
+                self.history.verify(display, text)
+                combined = 1
             preview = int(display.startswith("[preview "))
+        self.history.remember(text, display)
         return {
             "n": 1,
             "source": cost,
@@ -426,6 +568,9 @@ class Client:
             "changes": int(out != raw),
             "alias": alias,
             "locations": locations,
+            "hits": hits,
+            "directories": directories,
+            "combined": combined,
             "template_rows": templates,
             "json_checked": checked,
             "reordered": reordered,
@@ -462,6 +607,9 @@ def compare(repo, rev, clients, flags):
             "changes",
             "alias",
             "locations",
+            "hits",
+            "directories",
+            "combined",
             "template_rows",
             "json_checked",
             "reordered",

@@ -2,520 +2,394 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
     />
-    <meta name="referrer" content="no-referrer" />
-    <title>ExactFold · 0.6.0</title>
+    <title>ExactFold · 0.7.0 / 0.6.0</title>
     <style>
       :root {
-        color-scheme: light;
-        --ink: #132f35;
-        --dim: #4d6569;
-        --line: #d5e0dc;
-        --green: #066b58;
-        --paper: #f3f5f1;
-        --old: #64749e;
-        --mid: #5a8290;
-        --accent: #0f8069;
-        --warm: #a04120;
+        --ink: #172e31;
+        --muted: #516669;
+        --line: #cfd9d4;
+        --accent: #006953;
+        --light: #eff4ed;
+        --mint: #b4f0c9;
+        --orange: #a64124;
+        color: var(--ink);
+        background: #f5f6ef;
+        font:
+          16px/1.53 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
       }
       * {
         box-sizing: border-box;
       }
       body {
         margin: 0;
-        font:
-          15px/1.5 system-ui,
-          sans-serif;
-        font-variant-numeric: tabular-nums;
-        color: var(--ink);
-        background: var(--paper);
       }
       main {
-        max-width: 1024px;
+        max-width: 1090px;
         margin: auto;
-        padding: 22px 26px 35px;
-      }
-      header,
-      .flex,
-      .keys,
-      .stat,
-      .meterrow,
-      .buttons {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-      header,
-      .flex {
-        justify-content: space-between;
-      }
-      header {
-        margin-bottom: 20px;
-      }
-      .logo {
-        font-size: 21px;
-        font-weight: 780;
-        letter-spacing: -0.7px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .logo svg {
-        width: 37px;
-        height: 37px;
-        display: block;
-      }
-      .version,
-      code {
-        font:
-          13px/1.5 ui-monospace,
-          monospace;
-        font-variant-numeric: tabular-nums;
-      }
-      .version {
-        color: var(--dim);
-        letter-spacing: normal;
+        padding: 28px 30px 38px;
       }
       button,
       select {
         font: inherit;
         color: inherit;
-        background: white;
+        cursor: pointer;
+      }
+      button {
         border: 1px solid var(--line);
         border-radius: 8px;
-        cursor: pointer;
-        padding: 7px 12px;
-        min-height: 39px;
+        background: transparent;
+        font-weight: 600;
+        line-height: 1.35;
+        padding: 9px 14px;
       }
-      button:focus-visible,
-      select:focus-visible,
-      input:focus-visible,
-      a:focus-visible,
-      summary:focus-visible {
-        outline: 3px solid #c6760c;
-        outline-offset: 3px;
+      button:hover,
+      select:hover {
+        border-color: var(--accent);
+        background: #edf5ed;
       }
-      button[aria-pressed='true'] {
+      button[aria-pressed="true"] {
+        color: white;
         background: var(--ink);
-        color: #fff;
         border-color: var(--ink);
       }
-      button:hover:not([aria-pressed='true']) {
-        border-color: var(--accent);
-        color: var(--green);
+      :focus-visible {
+        outline: 3px solid #d87837;
+        outline-offset: 3px;
       }
-      nav.buttons {
-        gap: 7px;
-        flex-wrap: wrap;
-      }
-      h1,
-      h2,
-      p {
-        margin: 0;
-      }
-      h1 {
-        font-size: clamp(28px, 4.2vw, 45px);
-        line-height: 1.13;
-        letter-spacing: -1.35px;
-        margin: 22px 0 10px;
-        text-wrap: balance;
-      }
-      h2 {
-        font-size: 18px;
-        line-height: 1.28;
-        letter-spacing: -0.3px;
-      }
-      p,
-      .dim,
-      footer,
-      small {
-        color: var(--dim);
-      }
-      #lead {
-        max-width: 810px;
-        font-size: 16px;
-        line-height: 1.48;
-      }
-      form {
+      header,
+      .flex,
+      .metric {
         display: flex;
-        align-items: end;
-        gap: 22px;
-        flex-wrap: wrap;
-        padding: 16px 0 19px;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
       }
-      label,
-      legend {
+      header {
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 18px;
+      }
+      .logo {
+        font-size: 21px;
+        font-weight: 760;
+        letter-spacing: -0.7px;
+        display: flex;
+        gap: 11px;
+        align-items: center;
+      }
+      .logo svg {
+        width: 37px;
+      }
+      .mono,
+      code,
+      .fig,
+      small,
+      .run {
+        font-family: ui-monospace, Consolas, monospace;
+      }
+      .sub {
+        color: var(--muted);
         font-size: 13px;
-        font-weight: 650;
-        color: var(--dim);
-      }
-      label {
-        display: grid;
-        gap: 5px;
-      }
-      select {
-        font-size: 14px;
         font-weight: 500;
-        max-width: 100%;
-        color: var(--ink);
-        padding-right: 18px;
+        letter-spacing: 0.02em;
       }
-      fieldset {
-        padding: 0;
-        margin: 0;
-        border: none;
-        min-width: 0;
-      }
-      legend {
-        padding: 0 0 5px;
-      }
-      .keys {
+      .lang {
+        display: flex;
         gap: 4px;
-        flex-wrap: wrap;
       }
-      .keys button {
-        font-size: 14px;
-        min-width: 47px;
+      .lang button {
+        font-size: 13px;
         padding: 7px 10px;
       }
-      #rateBox {
-        flex: 1;
-        min-width: min(100%, 240px);
-        max-width: 405px;
+      h1 {
+        font-size: clamp(29px, 4.2vw, 48px);
+        font-weight: 720;
+        letter-spacing: -0.04em;
+        line-height: 1.11;
+        margin: 32px 0 11px;
       }
-      input {
-        width: 100%;
-        height: 35px;
-        cursor: pointer;
-        accent-color: var(--accent);
+      h2 {
+        font-size: 21px;
+        letter-spacing: -0.03em;
+        line-height: 1.3;
+        margin: 0 0 14px;
+      }
+      p {
+        margin: 0 0 15px;
+      }
+      p:last-child {
         margin: 0;
       }
-      output {
-        color: var(--green);
-        font-size: 16px;
+      .copy {
+        color: var(--muted);
+        max-width: 870px;
       }
-      article {
-        border: 1px solid var(--line);
-        border-radius: 17px;
-        background: #fff;
-        overflow: hidden;
-        box-shadow: 0 4px 12px #24372d06;
+      .nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 26px 0 18px;
       }
-      .stats {
+      .nav button {
+        background: white;
+        font-size: 15px;
+      }
+      .nav button[aria-pressed="true"] {
+        background: var(--ink);
+      }
+      .panel {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        border-bottom: 1px solid var(--line);
-        background: #fbfcfb;
+        grid-template-columns: minmax(0, 1.7fr) minmax(255px, 1fr);
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        overflow: hidden;
       }
-      .stat {
-        flex-direction: column;
-        justify-content: center;
-        align-items: flex-start;
-        gap: 2px;
-        padding: 18px 22px;
+      .board {
+        padding: 27px 30px;
       }
-      .stat + .stat {
+      .controls {
         border-left: 1px solid var(--line);
+        background: #fafbf8;
+        padding: 26px;
       }
-      .value {
-        font-size: clamp(23px, 3.8vw, 36px);
-        font-weight: 730;
-        line-height: 1.23;
-        letter-spacing: -1.1px;
+      .eyebrow {
+        font-weight: 750;
+        color: var(--accent);
+        font-size: 12px;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
       }
-      .stat span {
-        font-size: 13px;
-        color: var(--dim);
-      }
-      .good {
-        color: var(--green);
+      .big {
+        font-size: clamp(36px, 6.6vw, 66px);
+        letter-spacing: -0.055em;
+        font-weight: 690;
+        line-height: 1.15;
+        color: var(--accent);
+        margin-top: 5px;
       }
       .bad {
-        color: var(--warm);
+        color: var(--orange);
       }
-      .area {
-        padding: 20px 22px;
-      }
-      .meterrow {
-        display: grid;
-        grid-template-columns: 180px 1fr 96px;
-        align-items: center;
-        gap: 14px;
-        margin-top: 13px;
+      .small {
         font-size: 14px;
-      }
-      .meterrow strong {
-        text-align: right;
-        font-size: 16px;
+        color: var(--muted);
       }
       .track {
-        background: #edf1ef;
-        height: 18px;
+        height: 12px;
+        margin: 7px 0 15px;
+        background: #edf1ee;
         border-radius: 4px;
         overflow: hidden;
       }
-      .bar {
+      .fill {
         height: 100%;
-        background: var(--old);
-        border-radius: 4px;
+        background: #90a4a4;
       }
-      .bar.mid {
-        background: var(--mid);
-      }
-      .bar.last {
+      .new {
         background: var(--accent);
       }
-      #note {
-        margin-top: 15px;
+      .fig {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+      .metric {
         font-size: 14px;
+        margin-top: 12px;
       }
-      #command {
-        white-space: pre-wrap;
-        padding: 12px 14px;
-        background: #edf5f1;
-        color: #084737;
-        overflow-wrap: anywhere;
-        display: block;
-        margin-top: 14px;
-        border-radius: 8px;
-      }
-      .table {
-        overflow: auto;
-      }
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 14px;
-      }
-      td,
-      th {
-        padding: 10px 12px;
-        text-align: right;
-        border-top: 1px solid var(--line);
-        vertical-align: middle;
-      }
-      thead th {
-        font-weight: 580;
-        background: #f8faf8;
-        color: var(--dim);
-        font-size: 13px;
-      }
-      td:first-child,
-      th:first-child {
-        text-align: left;
-        padding-left: 22px;
-      }
-      td:last-child,
-      th:last-child {
-        padding-right: 22px;
-      }
-      td:first-child {
-        font-weight: 600;
-      }
-      td:not(:first-child) {
-        white-space: nowrap;
-      }
-      #caption {
-        font-size: 13px;
-        margin: 12px 0;
-      }
-      details {
-        border-block: 1px solid var(--line);
-        padding: 12px 0;
-      }
-      summary {
-        font-size: 14px;
-        font-weight: 630;
-        cursor: pointer;
-      }
-      details p {
-        font-size: 14px;
-        margin-top: 9px;
-      }
-      a {
-        color: var(--green);
-        text-underline-offset: 3px;
-      }
-      footer {
+      .bottomline {
+        margin: 20px 0 0;
         padding-top: 16px;
-        font-size: 13px;
-        flex-wrap: wrap;
+        border-top: 1px solid var(--line);
       }
-      [hidden] {
-        display: none !important;
-      }
-      noscript {
+      label {
         display: block;
-        color: var(--warm);
-        padding: 1em;
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 600;
+        margin: 0 0 15px;
       }
-      @media (max-width: 680px) {
+      select {
+        background: white;
+        color: var(--ink);
+        padding: 10px 24px 10px 11px;
+        width: 100%;
+        border: 1px solid #b9cac3;
+        border-radius: 8px;
+        margin-top: 6px;
+        min-height: 44px;
+        font-weight: 520;
+        white-space: normal;
+      }
+      .controls p {
+        margin: 16px 0 0;
+      }
+      #tips {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin: 15px 0;
+      }
+      .tile {
+        background: #e8eee7;
+        border-radius: 10px;
+        padding: 15px 19px;
+        min-width: 0;
+      }
+      .tile strong {
+        display: block;
+        font-size: clamp(20px, 3vw, 27px);
+        line-height: 1.28;
+        letter-spacing: -0.03em;
+        overflow-wrap: anywhere;
+      }
+      .tile div {
+        font-size: 14px;
+        color: var(--muted);
+        margin-top: 4px;
+      }
+      .cmd {
+        color: #f5fffe;
+        background: #172e31;
+        padding: 17px 23px;
+        border-radius: 12px;
+        margin: 14px 0 21px;
+      }
+      .cmd .eyebrow {
+        color: var(--mint);
+      }
+      code {
+        display: block;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        margin-top: 7px;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .source {
+        padding: 4px 0 16px;
+      }
+      .source .copy {
+        max-width: none;
+      }
+      .footer {
+        border-top: 1px solid var(--line);
+        padding-top: 17px;
+      }
+      .footer span {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .footer button {
+        font-size: 13px;
+      }
+      .spacer {
+        height: 12px;
+      }
+      #summary {
+        min-height: 44px;
+      }
+      .notes {
+        font-size: 14px;
+        margin-bottom: 12px;
+      }
+      @media (max-width: 750px) {
         main {
-          padding: 15px 14px 22px;
+          padding: 18px 17px;
         }
-        header {
-          margin-bottom: 13px;
-        }
-        .version {
-          font-size: 12px;
-        }
-        .logo {
-          gap: 6px;
-          font-size: 19px;
-        }
-        nav.buttons {
-          gap: 5px;
-        }
-        nav button {
-          padding: 6px 9px;
-          font-size: 13px;
-          flex: 1 0 auto;
-        }
-        h1 {
-          letter-spacing: -0.8px;
-          margin: 18px 0 8px;
-        }
-        #lead {
-          font-size: 14px;
-        }
-        form {
-          gap: 11px;
-          padding: 13px 0;
-        }
-        select,
-        label {
-          width: 100%;
-          min-width: 0;
-        }
-        .keys button {
-          min-width: 39px;
-          padding: 6px 8px;
-        }
-        .stats {
+        .panel {
           grid-template-columns: 1fr;
         }
-        .stat {
-          flex-direction: row;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          padding: 10px 14px;
+        .controls {
+          order: -1;
+          border-left: 0;
+          border-bottom: 1px solid var(--line);
+          padding: 18px;
         }
-        .stat + .stat {
-          border-top: 1px solid var(--line);
-          border-left: none;
+        .controls h2 {
+          display: none;
         }
-        .stat span {
-          max-width: 60%;
-          text-align: right;
+        .controls p {
+          margin: 6px 0 0;
         }
-        .value {
-          font-size: 23px;
-          white-space: nowrap;
+        .controls label {
+          margin-bottom: 11px;
         }
-        .area {
-          padding: 15px 13px;
+        .board {
+          padding: 18px 20px;
         }
-        .area > .flex {
-          align-items: flex-start;
-          gap: 6px;
+        #tips {
+          grid-template-columns: 1fr;
+          gap: 8px;
         }
-        .meterrow {
-          grid-template-columns: 1fr auto;
-          gap: 5px;
-          margin-top: 11px;
-        }
-        .meterrow .track {
-          grid-row: 2;
-          grid-column: 1/-1;
-          height: 12px;
-        }
-        .meterrow strong {
-          font-size: 15px;
-        }
-        .table {
-          overflow: visible;
-        }
-        thead {
-          position: absolute;
-          clip-path: inset(100%);
-          height: 1px;
-          width: 1px;
-          overflow: hidden;
-        }
-        td,
-        tr,
-        tbody,
-        table {
-          display: block;
-        }
-        tr {
-          border-top: 1px solid var(--line);
-          padding: 8px 13px;
-        }
-        td,
-        td:first-child,
-        td:last-child {
+        .tile {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 8px;
-          border: 0;
-          padding: 2px 0;
-          font-size: 13px;
+          gap: 15px;
+          padding: 12px 16px;
         }
-        td:first-child {
+        .tile div {
+          margin: 0;
+          text-align: right;
+        }
+        .tile strong {
+          flex-shrink: 0;
+        }
+        .nav {
+          gap: 6px;
+          margin: 19px 0 13px;
+        }
+        .nav button {
+          font-size: 14px;
+          padding: 8px 11px;
+        }
+        .footer {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+        .logo .sub {
+          display: none;
+        }
+        header {
+          padding-bottom: 13px;
+        }
+        h1 {
+          margin-top: 22px;
+        }
+        .cmd {
+          padding: 15px;
+        }
+        .fig {
           font-size: 15px;
-        }
-        td:not(:first-child):before {
-          content: attr(data-label);
-          font-size: 12px;
-          text-align: left;
-          color: var(--dim);
-          white-space: normal;
-        }
-      }
-      #command span {
-        display: inline-block;
-        vertical-align: bottom;
-        max-width: 100%;
-        overflow-wrap: anywhere;
-      }
-      #readBox, #settings select {
-        min-width: 0;
-        max-width: 100%;
-      }
-      #sections {
-        flex-wrap: wrap;
-      }
-      .meterrow span, #note, #detail, #caption, .stat span {
-        overflow-wrap: anywhere;
-      }
-      @media (max-width: 840px) {
-        #readBox {
-          flex: 1 1 245px;
         }
       }
       @media print {
         body {
           background: white;
         }
-        button:not([aria-pressed='true']),
-        #language {
+        .nav,
+        .lang,
+        .footer button {
           display: none;
         }
-        article {
-          box-shadow: none;
+        .panel {
+          break-inside: avoid;
         }
-        .bar {
+        .cmd {
+          background: white;
+          color: black;
+          border: 1px solid;
+        }
+        * {
           print-color-adjust: exact;
-        }
-        main {
-          padding: 0;
         }
       }
     </style>
@@ -525,554 +399,485 @@
       <header>
         <div class="logo">
           <svg viewBox="0 0 40 40" aria-hidden="true">
-            <rect width="40" height="40" rx="11" fill="#066b58" />
-            <path
-              d="M15 10h-5v20h5m10 0h5V10h-5M15 16h10m-10 8h6"
-              stroke="#fff"
-              fill="none"
-              stroke-width="2.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            /></svg
-          >ExactFold <span class="version">0.6.0</span>
+            <rect width="40" height="40" rx="10" fill="#173f3a" />
+            <path d="M10 10h21l-9 10 9 10H10" fill="none" stroke="#adf0c9" stroke-width="3" />
+            <path d="M10 20h8" stroke="#fff" stroke-width="3" />
+          </svg>
+          ExactFold
+          <span class="sub mono">0.7.0 / 0.6.0</span>
         </div>
-        <button type="button" id="language" lang="ru">Русский</button>
+        <div class="lang">
+          <button lang="en" id="en">EN</button>
+          <button lang="ru" id="ru">RU</button>
+        </div>
       </header>
-      <nav class="buttons" id="sections" aria-label="Sections"></nav>
-      <h1 id="heading"></h1>
-      <p id="lead"></p>
-      <noscript
-        >Enable JavaScript for the local calculations. Для локальных расчётов нужен
-        JavaScript.</noscript
-      >
-      <form id="settings">
-        <fieldset id="budget">
-          <legend id="budLabel"></legend>
-          <div class="keys" id="caps"></div>
-        </fieldset>
-        <label id="readBox"
-          ><span id="policy"></span
-          ><select id="read"></select
-        ></label>
-        <label id="rateBox" hidden
-          ><span class="flex"
-            ><span id="rateTitle"></span><output id="rateValue" for="rate"></output></span
-          ><input id="rate" type="range" min="0" max="100" step="1" value="10"
-        /></label>
-      </form>
-      <article>
-        <div class="stats" id="numbers" aria-live="polite" aria-atomic="true"></div>
-        <div class="area">
-          <div class="flex">
-            <h2 id="chartTitle"></h2>
-            <small id="unit">o200k_base</small>
-          </div>
+      <h1 id="title"></h1>
+      <p class="copy" id="intro"></p>
+      <nav class="nav" id="nav"></nav>
+      <section class="panel">
+        <div class="board" aria-live="polite">
+          <div id="unit" class="eyebrow"></div>
+          <div class="big" id="gain"></div>
+          <p id="summary" class="small"></p>
           <div id="bars"></div>
-          <p id="note"></p>
-          <code id="command" dir="ltr"></code>
+          <p class="small bottomline" id="delta"></p>
         </div>
-        <div class="table"><table id="table"></table></div>
-      </article>
-      <p id="caption"></p>
-      <details>
-        <summary id="method"></summary>
-        <p id="detail"></p>
-      </details>
-      <footer class="flex">
-        <span id="limits"></span
-        ><a
-          id="link"
-          href="https://github.com/AKULA4212/exactfold/blob/v0.6.0/benchmarks/README.md"
-          rel="noreferrer"
-        ></a>
-      </footer>
+        <aside class="controls">
+          <h2 id="options"></h2>
+          <div id="inputs"></div>
+          <p id="method" class="small"></p>
+        </aside>
+      </section>
+      <div id="tips"></div>
+      <section class="cmd">
+        <div class="eyebrow" id="run"></div>
+        <code id="command"></code>
+      </section>
+      <section class="source">
+        <h2 id="scope"></h2>
+        <p id="detail" class="copy"></p>
+        <p id="fine" class="copy notes"></p>
+      </section>
+      <div class="footer flex">
+        <span id="foot"></span>
+        <button id="save"></button>
+      </div>
+      <noscript>
+        Enable JavaScript to compare local measurements. Для сравнения включите JavaScript.
+      </noscript>
     </main>
-    <script type="application/json" id="measurements">
-      {{MEASUREMENTS}}
+    <script type="application/json" id="data">
+{{MEASUREMENTS}}
     </script>
     <script>
-      'use strict';
-      const $ = (id) => document.getElementById(id);
-      const db = JSON.parse($('measurements').textContent);
+      "use strict";
+      const by = (id) => document.getElementById(id);
+      const data = JSON.parse(by("data").textContent);
       let ru =
-        location.hash === '#ru' ||
-        (location.hash !== '#en' && navigator.language.toLowerCase().startsWith('ru'));
-      const t = (left, right) => (ru ? right : left);
-      const fmt = (n, d = 0) =>
-        Number(n).toLocaleString(ru ? 'ru-RU' : 'en-US', {
-          maximumFractionDigits: d,
-          minimumFractionDigits: d,
-        });
-      const text = (id, value) => {
-        $(id).textContent = value;
-      };
-      function add(parent, tag, value, cls) {
-        const el = document.createElement(tag);
-        if (value !== null) el.textContent = value;
-        if (cls) el.className = cls;
-        parent.appendChild(el);
-        return el;
-      }
-      function buttons(id, data, active, change) {
-        const parent = $(id);
-        parent.replaceChildren();
-        for (const [key, name] of data) {
-          const btn = add(parent, 'button', name);
-          btn.type = 'button';
-          btn.setAttribute('aria-pressed', String(key === active));
-          btn.onclick = () => {
-            for (const other of parent.children)
-              other.setAttribute('aria-pressed', String(other === btn));
-            change(key);
-          };
-        }
-      }
-      function stats(first, last, label, cards) {
-        const root = $('numbers');
-        root.replaceChildren();
-        const delta = 100 * (last / first - 1);
-        const info = [
-          [(delta > 0 ? '+' : '') + fmt(delta, 2) + '%', label, delta > 0 ? 'bad' : 'good'],
-          ...cards,
-        ];
-        for (const [n, title, cls] of info) {
-          const box = add(root, 'div', null, 'stat');
-          add(box, 'div', n, 'value ' + (cls || ''));
-          add(box, 'span', title);
-        }
-      }
-      function chart(rows) {
-        const peak = Math.max(1, ...rows.map((r) => r[1]));
-        $('bars').replaceChildren();
-        for (const [label, n, cls] of rows) {
-          const row = add($('bars'), 'div', null, 'meterrow');
-          add(row, 'span', label);
-          const track = add(row, 'div', null, 'track');
-          track.setAttribute('aria-hidden', 'true');
-          add(track, 'div', null, 'bar ' + (cls || '')).style.width = (n * 100) / peak + '%';
-          add(row, 'strong', fmt(n));
-        }
-      }
-      function table(headers, rows) {
-        const box = $('table');
-        box.replaceChildren();
-        const head = add(add(box, 'thead', null), 'tr', null);
-        for (const name of headers) {
-          const th = add(head, 'th', name);
-          th.scope = 'col';
-        }
-        const body = add(box, 'tbody', null);
-        for (const row of rows) {
-          const tr = add(body, 'tr', null);
-          row.forEach((v, i) => {
-            const td = add(tr, 'td', v);
-            td.dataset.label = headers[i];
-          });
-        }
-      }
-      const old = db.previous;
-      const next = db.release;
+        location.hash === "#ru" ||
+        (!location.hash && navigator.language.toLowerCase().startsWith("ru"));
       const state = {
-        mix: ['400', 'rest'],
-        rust: ['400', 'remainder'],
-        code: [null, 'once'],
-        search: [null, 'jsonl'],
-        failures: ['240', 'compact'],
-        speed: ['ordinary', 'all'],
+        tab: "positions",
+        outCap: "0",
+        reuse: "single",
+        atCap: "full",
+        array: "projected",
+        output: "search",
+        severity: "first",
+        context: "0",
+        diagcap: "400",
+        budget: "400",
+        policy: "rest",
+        rate: "10",
+        order: "2"
       };
-      let section = 'mix';
-      const signed = (n) => (n > 0 ? '+' : '') + fmt(n);
-      const fraction = (a, b) => fmt(a) + ' / ' + fmt(b);
-      const baseLabel = () => t('Original text', 'Исходный текст');
-      const oldLabel = () => t('vs ' + old, 'относительно ' + old);
-      const price = () => t('Total', 'Всего');
-
-      function describe(title, lead, note, command, caption, method) {
-        text('heading', title);
-        text('lead', lead);
-        text('note', note);
-        const example = $('command');
-        example.replaceChildren();
-        for (const word of command.split(/(\s+)/)) {
-          if (/^\s+$/.test(word)) example.append(word);
-          else if (word) add(example, 'span', word);
-        }
-        text('caption', caption);
-        text('detail', method);
-      }
-
-      function mixed(cap, policy) {
-        const percent = Number($('rate').value);
-        const rate = fmt(percent) + '%';
-        text('rateValue', rate);
-        const a = db.mixed[old][cap].total;
-        const b = db.mixed[next][cap].total;
-        const joined = db.remainder[cap]?.mixed.total;
-        const short = policy === 'five';
-        const base = (row) => short ? row.five_lines : row.full_get;
-        const diff = (joined && policy === 'rest') ? joined.full - joined.remainder : 0;
-        const after = (row, adjustment = 0) => Math.round((base(row) - adjustment) * percent / 100);
-        const sum = (row, adjustment = 0) => row.shown + row.pipe + after(row, adjustment);
-        const chosen = sum(b, diff);
-        const change = chosen - sum(a);
-        stats(a.source, chosen, t('vs original text', 'относительно оригинала'), [
-          [signed(change), t('tokens vs ', 'токенов по сравнению с ') + old, change > 0 ? 'bad' : ''],
-          [fmt(b.previews), t('partial previews', 'неполных обзоров')],
-        ]);
-        const source = baseLabel();
-        const bars = [[source, a.source], [old, sum(a), 'mid']];
-        if (diff) bars.push([next + t(' · full', ' · целиком'), sum(b), 'mid']);
-        bars.push([next + (diff ? t(' · remainder', ' · остаток') : ''), chosen, 'last']);
-        chart(bars);
-        const row = (name, data, adjust = 0) => [
-          name, fmt(data.shown), fmt(data.pipe), fmt(after(data, adjust)), fmt(sum(data, adjust)),
-        ];
-        const entries = [row(old, a)];
-        if (diff) entries.push(row(next + t(' · full', ' · целиком'), b));
-        entries.push(row(next + (diff ? t(' · remainder', ' · остаток') : ''), b, diff));
-        table(
-          [t('Version', 'Версия'), t('Replies', 'Ответы'), t('Pipes', 'Команды'),
-            t('Readbacks', 'Дочитывание'), price()],
-          entries,
-        );
-        const cmd = cap === 'ordinary'
-          ? 'exactfold --independent build.log'
-          : 'exactfold -b ' + cap + ' build.log' +
-            (percent === 0 ? '' : diff ? '\nexactfold get ID --after-preview ' + cap :
-             short ? '\nexactfold get ID 20:24' : '\nexactfold get ID');
-        const guide = diff
-          ? t('Reading the rest won on ', 'Дочитывание остатка выгоднее в ') +
-            fmt(joined.smaller) + t(' of ', ' из ') + fmt(joined.eligible) + t(' eligible previews. Keep the first answer.',
-              ' подходящих обзоров. Сохраните первый ответ.')
-          : short
-            ? t('The model asks for up to five lines near the middle of each reopened result.',
-                'В расчёте повторный запрос возвращает до пяти строк из середины результата.')
-            : t('A full read charges the original plus the get command.',
-                'Полное чтение включает исходный текст и команду get.');
-        describe(
-          t('When is a shorter reply worth it?', 'Когда выгоден короткий ответ?'),
-          fmt(a.calls) + t(' tool outputs in session order. Adjust how often you need more text.',
-              ' результатов команд в порядке сеансов. Выберите, как часто требуется продолжение.'),
-          guide,
-          cmd,
-          rate + t(' of changed replies get a second read. If you already need the entire output, read it directly.',
-            ' изменённых ответов читаются повторно. Если заранее нужен весь текст, откройте его сразу.'),
-          t('Both releases processed the same private sample. The estimate charges every pipe and a proportional share of second requests and answers. It uses full reads when a remainder is unavailable. The slider is a modeling assumption.',
-            'Обе версии обработали одну локальную выборку. Учтены все команды фильтрации и выбранная доля повторных запросов вместе с ответами. Если остаток недоступен, учитывается полное чтение. Ползунок задаёт условную частоту.'),
-        );
-      }
-
-      function compiler(cap, policy) {
-        const first = policy === 'first';
-        const legacy = ['remainder', 'second_cap'].includes(policy) ? 'diagnostics' : policy;
-        const get = (version, mode) => db.compiler[version].measures[cap + '/' + mode];
-        const a = get(old, legacy);
-        const b = get(next, policy);
-        const z = get(next + ' -C 0', policy);
-        const older = old + (legacy !== policy ? t(' · retry', ' · повтор') : '');
-        stats(a.cost, z.cost, t('with -C 0 vs ', 'с -C 0 относительно ') + old, [
-          [fraction(z.kept, z.known), t('tracked lines', 'проверенных строк')],
-          [fraction(z.retained, z.fixes), t('suggested edits', 'предложенных правок')],
-        ]);
-        const items = [[older, a], [next, b], [next + ' · -C 0', z]];
-        chart([[baseLabel(), a.source], ...items.map(([name, r], i) => [name, r.cost, i === 2 ? 'last' : 'mid'])]);
-        table(
-          [t('Run', 'Запуск'), t('Retries', 'Дочитываний'), t('Lines', 'Строки'),
-            t('Edits', 'Правки'), t('Complete', 'Полных'), price()],
-          items.map(([name, r]) => [name, ...[r.retries, r.kept, r.retained, r.complete, r.cost].map((v) => fmt(v))]),
-        );
-        const args = {
-          remainder: ' --issues -C 0 --after-preview ' + cap,
-          second_cap: ' --issues -C 0 --after-preview ' + cap + ' -b ' + cap,
-          full: '',
-          diagnostics: ' --issues -C 0',
-        };
-        const how = 'exactfold run --issues -C 0 -b ' + cap + ' -- cargo check' +
-          (first ? '' : '\nexactfold get ID' + args[policy]);
-        const missing = z.known - z.kept;
-        describe(
-          t('Can you still see the fix?', 'Видна ли предложенная правка?'),
-          fmt(z.n) + t(' archived Rust compiler reports. Only a preview triggers a retry.',
-            ' отчётов компилятора Rust. Дочитываем только после пометки preview.'),
-          missing ? fmt(missing) + t(' tracked lines still missing. Use get ID to verify the log.',
-              ' проверяемых строк всё ещё пропущено. Сверьте лог через get ID.') :
-            t('All tracked lines are present across both replies. Other log context may be missing.',
-              'Два ответа вместе содержат все проверяемые строки. Часть окружения могла не попасть в выборку.'),
-          how,
-          (legacy !== policy ? t('The older release retries with --issues -C 0. ',
-              'Старая версия повторно читает диагностику через --issues -C 0. ') : '') +
-            t('A full log supplies more context than the measured evidence.',
-              'Полный журнал содержит больше контекста, чем набор проверяемых деталей.'),
-          t('The scorer checks exact error, location and help lines, including verified references to identical lines in the same response. Proposed edits are checked in pairs. Complete counts reports with all tracked lines. Commands are included.',
-            'Проверяем строки ошибок, адреса и подсказки, включая ссылки на идентичные строки в том же ответе. Правки проверяются парами. Полным считается отчёт со всеми отмеченными строками. Команды включены.'),
-        );
-      }
-
-      function code(_, policy) {
-        const d = db.coordinates.totals;
-        const reuse = policy === 'reuse';
-        const base = {repeat: d.two_calls, once: d.outline_once_plus_ranges, reuse: d.reuse_outline_plus_ranges}[policy];
-        const known = reuse ? d.reuse_ranges : d.oracle;
-        const direct = reuse ? d.reuse_at : d.at;
-        const restored = reuse ? d.reuse_capped : d.capped_then_rest;
-        const n = reuse ? d.fresh : d.n;
-        const lookup = t('Outline + range', 'Обзор + диапазон');
-        const range = t('Known range', 'Известные строки');
-        const extra = t('Preview + rest', 'Обзор + остаток');
-        stats(base, direct, t('vs outline lookup', 'относительно поиска по оглавлению'), [
-          [fmt(n), t('full selections', 'полных фрагментов')],
-          [fmt(d.files), t('file versions', 'версий файлов')],
-        ]);
-        const items = [[lookup, base, n], [range, known, n], [extra, restored, n], ['--at', direct, n]];
-        chart(items.map(([name, value], i) => [name, value, i === 3 ? 'last' : i ? 'mid' : '']));
-        if (!reuse) {
-          items.push([t('20 lines on each side', 'По 20 соседних строк'), d.window, d.window_complete]);
-          items.push(['--at -b 400', d.capped, n - d.previews]);
-        }
-        table(
-          [t('Approach', 'Способ'), t('Complete definitions', 'Полных определений'), price()],
-          items.map(([name, cost, complete]) => [name, fraction(complete, n), fmt(cost)]),
-        );
-        describe(
-          t('A line number is often enough', 'Когда известен номер строки'),
-          t('Select the enclosing Python class or function. Change how often you need an outline.',
-            'Найдите функцию или класс Python, содержащие нужную строку. Выберите, что уже есть в контексте.'),
-          t('With both endpoints already known, ask for that range. A fixed window can cut off the definition.',
-            'Зная обе границы, запросите диапазон напрямую. В окно фиксированного размера может не поместиться всё определение.'),
-          'exactfold --at 58 src/runner.rs\nexactfold get ID --at 58:4 -b 400',
-          t('The second line illustrates a separate capped read. Use the ranges marked rest to finish a partial selection.',
-            'Вторая команда показывает отдельное чтение с лимитом. Чтобы дочитать фрагмент, запросите диапазоны после rest.'),
-          t('The standard Python AST supplied the expected ranges in six projects. Both sides start with a saved file. Reuse skips definitions already visible inside a previous selection. Outside a definition, 590 targets returned one line. The comparison excludes 211 refused and 16 unparsed points.',
-            'Границы в шести проектах получены из стандартного AST Python. С обеих сторон уже есть снимок. При повторном использовании пропускаем определения, попавшие в предыдущий ответ. Вне определений 590 запросов вернули по одной строке. Исключено 211 отказов и 16 позиций с ошибкой разбора.'),
-        );
-      }
-
-      function searches(_, policy) {
-        const data = db.public;
-        const configs = data.search.categories;
-        const row = policy === 'jsonl' ? data.jsonl.total :
-          policy === 'ordinary' ? data.ordinary.total : configs[policy];
-        const raw = baseLabel();
-        const offerHeading = ['plain', 'column', 'git', 'color', 'git_color'].includes(policy);
-        stats(row.shown_old, row.shown_new, oldLabel(), [
-          [fmt(row.wins), t('shorter replies', 'ответов короче')],
-          [fmt(row.losses), t('longer replies', 'ответов длиннее')],
-        ]);
-        const bars = [[raw, row.source], [old, row.shown_old, 'mid'], [next, row.shown_new, 'last']];
-        if (offerHeading) bars.push(['rg --heading', configs.heading.source]);
-        chart(bars);
-        const items = [[raw, row.source, 0], [old, row.shown_old, row.changes_old],
-          [next, row.shown_new, row.changes_new]];
-        table(
-          [t('Version', 'Версия'), t('Changed', 'Изменено'), t('Unchanged', 'Без изменений'), price()],
-          items.map(([name, cost, altered]) => [name, fmt(altered), fmt(row.n - altered), fmt(cost)]),
-        );
-        const cmd = {
-          ordinary: 'exactfold --independent build.log',
-          plain: 'rg --no-heading -n timeout src',
-          column: 'rg --no-heading --column timeout src',
-          heading: 'rg --heading -n timeout src',
-          color: 'rg --no-heading -n --color=always timeout src',
-          git: 'git grep -n timeout',
-          git_color: 'git grep -n --color=always timeout',
-          jsonl: 'rg --json timeout src',
-        };
-        describe(
-          t('Where repeated text matters', 'Когда текст повторяется'),
-          fmt(row.n) + t(' pairs from 32 fixed public project revisions. Counts include the entire reply.',
-              ' пар на закреплённых ревизиях 32 открытых проектов. Учтён весь текст ответа.'),
-          offerHeading
-            ? t('If a grouped list is enough, try native headings. Grouping changes the format and may omit fields.',
-                'Если достаточно группировки по файлам, попробуйте rg --heading. В таком формате часть полей может отсутствовать.')
-            : policy === 'jsonl'
-              ? t('Nested objects, offsets, row order and number spelling were checked. Elapsed-time fields vary on reruns.',
-                  'Проверены вложенные объекты, смещения, порядок строк и написание чисел. Время самого поиска меняется при повторе.')
-              : t('An unchanged response still costs the pipe command. Read known small inputs directly.',
-                  'Даже неизменённый ответ требует команды фильтрации. Небольшой текст лучше читать напрямую.'),
-          cmd[policy] + (policy === 'ordinary' ? '' : ' | exactfold --independent'),
-          t('Only reply tokens are compared here. Readbacks and command text are extra.',
-            'Здесь сравнивается только текст ответов. Команды и повторные чтения оплачиваются отдельно.'),
-          t('We compare the same bytes in both versions, without using prior outputs. Shorter and longer count comparisons against the older version. Changed and unchanged refer to the unfiltered input. Example commands use a single term.',
-            'Обе версии получают одни и те же байты без учёта предыдущих ответов. Длина сравнивается с предыдущей версией. Изменения в таблице отсчитываются от исходного текста. Для примеров взят один поисковый запрос.'),
-        );
-      }
-
-      function failures(cap, mode) {
-        const flags = {plain: '', issues: '--issues', compact: '--issues -C 0'}[mode];
-        const pick = (v) => db.diagnostics.runs.find(
-          (r) => r.version === v && r.flags.join(' ') === flags,
-        ).budgets[cap].both;
-        const a = pick(old);
-        const b = pick(next);
-        stats(a.first, b.first, oldLabel(), [
-          [fraction(b.visible, b.facts), t('visible details', 'видимых деталей')],
-          [fraction(b.complete, b.cases), t('complete logs', 'логов со всеми деталями')],
-        ]);
-        chart([[baseLabel(), b.source], [old, a.first, 'mid'], [next, b.first, 'last'],
-          [next + t(' + misses', ' + дочитывание'), b.after_miss, 'mid']]);
-        table(
-          [t('Version', 'Версия'), t('Details', 'Детали'), t('First', 'Первый ответ'),
-            t('Read on miss', 'Читать при пропуске'), t('Read every excerpt', 'Читать после каждой выборки')],
-          [[old, a], [next, b]].map(([name, r]) => [
-            name, fraction(r.visible, r.facts), fmt(r.first), fmt(r.after_miss), fmt(r.after_every_excerpt),
-          ]),
-        );
-        describe(
-          t('Which clues survive a cap?', 'Какие детали помещаются в лимит?'),
-          t('42 failing commands, 260 preselected details. Try several limits with the same options on both versions.',
-            '42 сбоя и 260 заранее отмеченных деталей. Попробуйте разные лимиты с одинаковыми параметрами для обеих версий.'),
-          t('The last bar adds a full read when a detail is missing. In practice you may not know when to ask.',
-            'Последняя полоса учитывает полное чтение при пропуске. На практике пропуск можно не заметить.'),
-          ['exactfold run', flags, cap === 'unlimited' ? '' : '-b ' + cap, '-- cargo test'].filter(Boolean).join(' '),
-          t('A detail is visible only if its text appears in the first answer. A recovery ID is insufficient.',
-            'Деталь засчитывается, только если её текст есть в первом ответе. Одного ID недостаточно.'),
-          t('Controlled failures were captured once per pair and replayed with exit status 17. The last two columns include original retrieval commands and replies. The cases can vary with the installed toolchain.',
-            'Сбои воспроизведены с кодом выхода 17. Обе версии получили одинаковый вывод. В последних двух столбцах учтены команды и ответы при полном чтении. Результаты зависят от версий инструментов.'),
-        );
-      }
-
-      function speed(mode, policy) {
-        const block = db.latency[mode];
-        const row = policy === 'all' ? block.total : block.categories[policy];
-        const a = row.old;
-        const b = row.new;
-        const us = t(' µs', ' мкс');
-        text('chartTitle', t('Fresh process duration', 'Время запуска и обработки'));
-        text('unit', t('microseconds', 'микросекунды'));
-        stats(a.sum_us, b.sum_us, t('total time vs ', 'время относительно ') + old, [
-          [fmt(b.p50_us) + us, t('median', 'медиана')],
-          [fmt(b.p95_us) + us, t('95th percentile', '95-й процентиль')],
-        ]);
-        chart([[old + ' · p50', a.p50_us, 'mid'], [next + ' · p50', b.p50_us, 'last'],
-          [old + ' · p95', a.p95_us, 'mid'], [next + ' · p95', b.p95_us, 'last']]);
-        table(
-          [t('Version', 'Версия'), 'p50', 'p95', 'p99', t('Sum, s', 'Сумма, с')],
-          [[old, a], [next, b]].map(([name, r]) => [
-            name, fmt(r.p50_us), fmt(r.p95_us), fmt(r.p99_us), fmt(r.sum_us / 1e6, 2),
-          ]),
-        );
-        describe(
-          t('How long does each call take?', 'Сколько занимает вызов?'),
-          fmt(row.cases) + t(' inputs on Linux x86-64. A lower time is better.',
-            ' входов в Linux x86-64. Меньшее время лучше.'),
-          t('Each point is the median of ', 'Каждая точка — медиана из ') + fmt(block.rounds) +
-            t(' fresh launches per input and version.', ' запусков на один вход для каждой версии.'),
-          'python3 benchmarks/latency.py "$old" "$new" "$root" --manifest benchmarks/projects-0.6.json --with-jsonl --rounds ' +
-            block.rounds + (mode === 'ordinary' ? '' : ' -b ' + mode),
-          t('At 400 the new version also took longer in a second run with reversed arguments. Timings depend on the host.',
-            'При лимите 400 новая версия заняла больше времени и в повторном запуске с обратным порядком версий. Результат зависит от компьютера.'),
-          t('The harness alternates which release goes first and verifies each reply. The main figure compares the sums of per-input medians. p95 means 95% of the input medians were at or below that duration.',
-            'Порядок запуска версий чередуется, каждый ответ проверяется. Основная цифра сравнивает суммы медиан. Время p95 покрывает 95% медиан по входам.'),
-        );
-      }
-
-      function render() {
-        text('chartTitle', t('Total text tokens', 'Итоговый расход токенов текста'));
-        text('unit', 'o200k_base');
-        const pages = {mix: mixed, rust: compiler, code, search: searches, failures, speed};
-        pages[section](...state[section]);
-      }
-
-      function configure() {
-        const ordinary = t('Ordinary', 'Обычный');
-        const groups = {
-          all: t('All inputs', 'Все входы'),
-          code: t('Source code', 'Исходный код'),
-          config: t('Configuration', 'Конфигурация'),
-          docs: t('Documentation', 'Документация'),
-          tree: t('Lists of files', 'Списки файлов'),
-          search: t('Search hits', 'Результаты поиска'),
-          jsonl: 'rg --json',
-        };
-        const labels = {
-          mix: t('On a second read', 'При повторном чтении'),
-          rust: t('After a preview', 'После обзора'),
-          code: t('What is in context?', 'Что уже есть в контексте?'),
-          search: t('Type of output', 'Вид вывода'),
-          failures: t('Run options', 'Параметры запуска'),
-          speed: t('Type of input', 'Вид данных'),
-        };
-        const options = {
-          mix: [
-            ['rest', t('Remainder if possible', 'Остаток, где возможно')],
-            ['full', t('Full original', 'Весь оригинал')],
-            ['five', t('Up to five lines', 'До пяти строк')],
-          ],
-          rust: [
-            ['first', t('Stop after preview', 'Остановиться на обзоре')],
-            ['remainder', t('Remaining diagnostics', 'Остальная диагностика')],
-            ['second_cap', t('Cap the supplement too', 'Ограничить и дополнение')],
-            ['diagnostics', t('Retry with -C 0', 'Повторить с -C 0')],
-            ['full', t('Read original', 'Весь оригинал')],
-          ],
-          code: [
-            ['repeat', t('Fresh outline for each lookup', 'Новое оглавление на каждый запрос')],
-            ['once', t('One outline per file version', 'Одно оглавление на версию файла')],
-            ['reuse', t('Reuse whole definitions too', 'Повторно использовать и код')],
-          ],
-          search: [
-            ['jsonl', 'rg --json'], ['plain', 'rg -n'], ['heading', 'rg --heading'],
-            ['column', 'rg --column'], ['color', 'rg · ANSI'], ['git', 'git grep -n'],
-            ['git_color', 'git grep · ANSI'], ['ordinary', t('All ordinary outputs', 'Все обычные ответы')],
-          ],
-          failures: [['plain', ordinary], ['issues', '--issues'], ['compact', '--issues -C 0']],
-          speed: Object.entries(groups),
-        };
-        const caps = {
-          mix: ['ordinary', '400', '800'], rust: ['240', '400', '800'],
-          failures: ['80', '120', '160', '240', '400', '800', 'unlimited'],
-          speed: ['ordinary', '400'],
-        }[section] || [];
-        const [cap, policy] = state[section];
-        text('policy', labels[section]);
-        $('budget').hidden = !caps.length;
-        $('rateBox').hidden = section !== 'mix';
-        $('read').replaceChildren();
-        for (const [value, title] of options[section]) add($('read'), 'option', title).value = value;
-        $('read').value = policy;
-        const names = {ordinary, unlimited: t('No cap', 'Без лимита')};
-        buttons('caps', caps.map((v) => [v, names[v] || v]), cap, (v) => {
-          state[section][0] = v;
-          render();
+      const t = (a, b) => (ru ? b : a);
+      const fmt = (x, n = 0) =>
+        Number(x).toLocaleString(ru ? "ru-RU" : "en-US", {
+          minimumFractionDigits: n,
+          maximumFractionDigits: n
         });
-        render();
+      const pct = (x, y) => fmt((100 * x) / y, 2) + "%";
+      const put = (id, v) => {
+        by(id).textContent = v;
+      };
+      const make = (tag, cls, label) => {
+        const a = document.createElement(tag);
+        a.className = cls;
+        if (label !== undefined) a.textContent = label;
+        return a;
+      };
+      const tabs = () => [
+        ["positions", t("Code", "Код")],
+        ["json", "JSON"],
+        ["output", t("Output", "Вывод")],
+        ["diagnostics", t("Compiler", "Компилятор")],
+        ["mixed", t("Mixed usage", "Смешанные задачи")]
+      ];
+      function select(key, title, items) {
+        const label = make("label", "", title);
+        const input = make("select");
+        input.id = key;
+        for (const [id, title] of items) input.add(new Option(title, id));
+        input.value = state[key];
+        input.onchange = () => {
+          state[key] = input.value;
+          draw();
+          by(key)?.focus({ preventScroll: true });
+        };
+        label.append(input);
+        by("inputs").append(label);
       }
-
-      function setup() {
-        document.documentElement.lang = ru ? 'ru' : 'en';
-        $('language').lang = ru ? 'en' : 'ru';
-        $('sections').setAttribute('aria-label', t('Experiments', 'Эксперименты'));
-        text('language', t('Русский', 'English'));
-        text('method', t('How this was measured', 'Как проводились измерения'));
-        text('link', t('Reproduce the checks ↗', 'Повторить проверки ↗'));
-        text('limits', t('Local calculations. Text tokens cannot predict a subscription limit.',
-          'Расчёты выполняются локально. По токенам текста нельзя предсказать расход лимита подписки.'));
-        text('budLabel', t('Tokens per output', 'Токенов на один результат'));
-        text('rateTitle', t('Read again', 'Дочитывать'));
-        const names = [
-          ['mix', t('Mixed tasks', 'Разные задачи')], ['rust', t('Rust compiler', 'Компилятор Rust')],
-          ['code', t('Source code', 'Чтение кода')], ['search', t('Search', 'Поиск')],
-          ['failures', t('Failures', 'Ошибки')],
+      function chooseTab(tab) {
+        state.tab = tab;
+        draw();
+      }
+      function show(old, now, name, method, metrics, example, detail, base) {
+        const diff = old - now,
+          el = by("gain");
+        put("unit", name);
+        put("gain", (diff > 0 ? "−" : diff < 0 ? "+" : "") + pct(Math.abs(diff), old));
+        el.classList.toggle("bad", diff < 0);
+        put(
+          "summary",
+          diff === 0
+            ? t("Both versions cost the same.", "Одинаковая стоимость в обеих версиях.")
+            : fmt(Math.abs(diff)) +
+                " " +
+                (diff < 0
+                  ? t("more tokens in 0.7.0", "дополнительных токенов в 0.7.0")
+                  : t("fewer tokens in 0.7.0", "токенов экономии в 0.7.0"))
+        );
+        by("bars").replaceChildren();
+        const max = Math.max(old, now, base || 0);
+        const series = [
+          ["0.6.0", old],
+          ["0.7.0", now]
         ];
-        if (db.latency) names.push(['speed', t('Speed', 'Скорость')]);
-        buttons('sections', names, section, (key) => {
-          section = key;
-          configure();
-        });
-        configure();
+        if (base) series.unshift([t("Original", "Исходный текст"), base]);
+        for (const [name, v] of series) {
+          const m = make("div", "metric");
+          m.append(make("span", "mono", name), make("strong", "fig", fmt(v)));
+          const bg = make("div", "track");
+          const line = make("div", "fill" + (name === "0.7.0" ? " new" : ""));
+          line.style.width = (100 * v) / max + "%";
+          bg.append(line);
+          by("bars").append(m, bg);
+        }
+        put(
+          "delta",
+          base
+            ? t("Reduction from original text", "Экономия от исходного текста") +
+                " · " +
+                pct(base - old, base) +
+                " → " +
+                pct(base - now, base)
+            : t(
+                "Includes command text and tool responses.",
+                "Учтены текст команд и ответы инструмента."
+              )
+        );
+        put("method", method);
+        put("command", example);
+        put("detail", detail);
+        by("tips").replaceChildren();
+        for (const [n, label] of metrics) {
+          const tile = make("div", "tile");
+          tile.append(make("strong", "", n), make("div", "", label));
+          by("tips").append(tile);
+        }
       }
-
-      $('settings').onsubmit = (e) => e.preventDefault();
-      $('language').onclick = () => {
-        ru = !ru;
-        setup();
+      function draw() {
+        document.documentElement.lang = ru ? "ru" : "en";
+        by("ru").setAttribute("aria-pressed", String(ru));
+        by("en").setAttribute("aria-pressed", String(!ru));
+        put("title", t("What does a read cost?", "Сколько стоит чтение?"));
+        put(
+          "intro",
+          t(
+            "Compare two ExactFold releases on the same inputs. Choose a task and see how a second read changes the result.",
+            "Сравните две версии ExactFold на одних и тех же данных. Выберите задачу и посмотрите, как меняется расход при дочитывании."
+          )
+        );
+        put("options", t("Reading strategy", "Как читать"));
+        put("run", t("Example command", "Пример команды"));
+        put("scope", t("How to read this result", "Как понимать результат"));
+        put(
+          "fine",
+          t(
+            "Text only, counted with o200k_base. Model responses, prompt caching, task success and subscription limits are outside this comparison. ID means the snapshot ID from your own run.",
+            "Счётчик o200k_base измеряет текст. Здесь нет ответов модели, кэширования запросов, оценки качества решения и лимитов подписки. Вместо ID используйте идентификатор своего снимка."
+          )
+        );
+        put(
+          "foot",
+          t(
+            "Local calculations · No network · 0.6.0 → 0.7.0",
+            "Локальный расчёт · Без сети · 0.6.0 → 0.7.0"
+          )
+        );
+        put("save", t("Save measurements as JSON", "Скачать измерения в JSON"));
+        const buttons = by("nav");
+        buttons.replaceChildren();
+        by("inputs").replaceChildren();
+        for (const [id, title] of tabs()) {
+          const b = make("button", "", title);
+          b.id = "tab-" + id;
+          b.setAttribute("aria-pressed", String(id === state.tab));
+          b.onclick = () => {
+            chooseTab(id);
+            by("tab-" + id).focus({ preventScroll: true });
+          };
+          buttons.append(b);
+        }
+        const charged = t("Commands and replies", "Команды и ответы");
+        if (state.tab === "positions") {
+          const r = data.positions.totals;
+          select("reuse", t("0.6.0 baseline", "База сравнения в 0.6.0"), [
+            ["single", t("Read each location", "Каждую позицию отдельно")],
+            ["single_with_reuse", t("Reuse complete definitions", "Помнить прочитанные функции")]
+          ]);
+          select("atCap", t("0.7.0 batch", "Пакет в 0.7.0"), [
+            ["full", t("One complete request", "Один полный запрос")],
+            ["paged", t("400 tokens, then finish", "400 токенов и дочитывание")]
+          ]);
+          const limited = state.atCap === "paged";
+          show(
+            r[state.reuse],
+            limited ? r.paged : r.batched,
+            charged,
+            t(
+              "Six Python projects, 120 first-parent steps each. The two sides start with the same stored files.",
+              "По 120 шагов истории Git в шести проектах на Python. Переходили к первому родителю каждого коммита. Обе версии читали одинаковые снимки."
+            ),
+            [
+              [fmt(r.points), t("locations", "позиции")],
+              [fmt(r.groups), t("batches", "группы")],
+              [
+                fmt(limited ? r.refused_cap : r.source_rows),
+                limited
+                  ? t("cap refusals, retried", "повторных запросов после отказа")
+                  : t("source rows verified", "проверенные строки")
+              ]
+            ],
+            "exactfold get ID --at 58,61,72" + (limited ? " -b 400" : ""),
+            t(
+              "The independent Python parser supplied the expected ranges. The reuse baseline skips a call if previous answers already contain all the required lines. Capped totals include the printed rest ranges or a full retry, including refusals.",
+              "Границы определений проверены независимым анализатором Python. При повторном использовании пропускается вызов, если все нужные строки уже есть. Для режима с лимитом учтены дочитывание по подсказке rest или полный повторный запрос, в том числе после отказа."
+            )
+          );
+        } else if (state.tab === "json") {
+          const r = data.json.totals;
+          select("array", t("JSON task", "Задача с JSON"), [
+            ["projected", t("Two fields per array row", "Два поля каждой записи")],
+            ["paged", t("Same rows, 400-token pages", "Те же строки по 400 токенов")],
+            ["fields", t("Two keys in an object", "Два ключа объекта")]
+          ]);
+          const obj = state.array === "fields",
+            pages = state.array === "paged";
+          show(
+            obj ? r.single : r.parent,
+            r[state.array],
+            charged,
+            obj
+              ? t(
+                  "Separate JSON Pointer calls against one keyed response.",
+                  "Два запроса JSON Pointer сопоставлены с одним объектом."
+                )
+              : t(
+                  "0.6.0 reads the parent array. The new selector reads two common fields in every row.",
+                  "В 0.6.0 читаем весь массив. В 0.7.0 берём два общих поля каждой строки."
+                ),
+            [
+              [
+                fmt(obj ? r.objects : r.arrays),
+                obj ? t("objects", "объектов") : t("arrays", "массив")
+              ],
+              [
+                fmt(obj ? r.field_wins : pages ? r.pages : r.array_wins),
+                pages
+                  ? t("complete pages", "полные страницы")
+                  : t("cheaper calls", "более дешёвых запросов")
+              ],
+              [
+                fmt(obj ? r.blobs : pages ? r.oversize_row : r.rows),
+                obj
+                  ? t("files examined", "файла изучено")
+                  : pages
+                    ? t("row overflows, retried", "повторов из-за длинной строки")
+                    : t("array rows", "записей")
+              ]
+            ],
+            obj
+              ? "exactfold get ID --pointer /name --pointer /version"
+              : "exactfold get ID --each /builds --pointer /id --pointer /ok" +
+                  (pages ? " -b 400" : ""),
+            obj
+              ? t(
+                  "The request takes the first two top-level keys. A short JSON document can be cheaper to read in full.",
+                  "Берутся первые два ключа верхнего уровня. Короткий документ иногда дешевле прочитать сразу."
+                )
+              : t(
+                  "100 of the 101 arrays came from one project. This task uses only two fields. Paged totals include the cost of retrying an entire projection when a row is too large.",
+                  "100 массивов из 101 взяты из одного проекта. Для этой задачи нужны только два поля. Если строка не помещается на страницу, учтена стоимость повтора полной выборки."
+                )
+          );
+        } else if (state.tab === "output") {
+          const labels = [
+            ["all", t("All public inputs", "Все открытые данные")],
+            ["search", t("Search results", "Поиск")],
+            ["tree", t("File lists", "Списки файлов")],
+            ["code", t("Source code", "Код")],
+            ["docs", t("Documentation", "Документация")],
+            ["config", t("Configuration", "Конфигурация")]
+          ];
+          select("output", t("Input type", "Тип данных"), labels);
+          select("outCap", t("Token cap", "Лимит токенов"), [
+            ["0", t("Uncapped", "Без лимита")],
+            ["400", "400"]
+          ]);
+          const limited = state.outCap === "400",
+            group = limited ? data.capped : data.ordinary;
+          const r = state.output === "all" ? group.total : group.categories[state.output];
+          show(
+            r.shown_old,
+            r.shown_new,
+            t("First reply only", "Только первый ответ"),
+            t(
+              "A fixed sample from 32 public repositories. This view counts output tokens before any follow-ups.",
+              "Фиксированная выборка из 32 открытых репозиториев. Считаем только токены первого ответа."
+            ),
+            [
+              [fmt(r.n), t("inputs", "примеров")],
+              [fmt(r.wins || 0), t("shorter replies", "короче")],
+              [fmt(r.losses || 0), t("longer replies", "длиннее")]
+            ],
+            {
+              search: "rg --no-heading -n timeout src",
+              tree: "git ls-files",
+              code: "cat src/runner.rs",
+              docs: "cat README.md",
+              config: "cat Cargo.toml",
+              all: "git ls-files"
+            }[state.output] +
+              " | exactfold" +
+              (limited ? " -b 400" : ""),
+            t(
+              "Source bytes were checked by ID. Display changes can also alter which literal rows are available for later reuse. Native search headings can already be cheaper when only matching lines are needed.",
+              "Каждый изменённый ответ проверяли чтением оригинала по ID. Изменения вывода влияют на то, какие строки можно повторно использовать позже. Для поиска иногда дешевле сразу включить заголовки в самой программе поиска."
+            ),
+            r.source
+          );
+        } else if (state.tab === "diagnostics") {
+          select("severity", t("How much to read", "Сколько читать"), [
+            ["first", t("First view", "Первый обзор")],
+            ["second_cap", t("Two capped reads", "Два обзора с лимитом")],
+            ["remainder", t("Complete the evidence", "Все отмеченные строки")]
+          ]);
+          select(
+            "diagcap",
+            t("Token cap per reply", "Лимит на ответ"),
+            ["240", "400", "800"].map((v) => [v, v])
+          );
+          select("context", t("Surrounding lines", "Строки окружения"), [
+            ["0", "-C 0"],
+            ["2", "-C 2"]
+          ]);
+          const group = data.issues[state.context],
+            key = state.diagcap + "/" + state.severity;
+          const a = group.old[key],
+            b = group.new[key],
+            pair = (x, y) => fmt(x) + " → " + fmt(y);
+          let flags = " --issues -C " + state.context;
+          let command = "exactfold run" + flags + " -b " + state.diagcap + " -- cargo check";
+          if (state.severity !== "first")
+            command +=
+              "\nexactfold get ID" +
+              flags +
+              " --after-preview " +
+              state.diagcap +
+              (state.severity === "second_cap" ? " -b " + state.diagcap : "");
+          show(
+            a.cost,
+            b.cost,
+            charged,
+            t(
+              "2,109 Rust compiler reports. Each pair below reads from 0.6.0 to 0.7.0.",
+              "2 109 отчётов компилятора Rust. Под графиком сначала показана 0.6.0, затем 0.7.0."
+            ),
+            [
+              [pair(a.kept, b.kept), t("of 44,022 marked rows", "из 44 022 строк")],
+              [pair(a.retained, b.retained), t("of 304 edit pairs", "из 304 пар исправлений")],
+              [pair(a.complete, b.complete), t("complete reports", "отчёты со всеми отметками")]
+            ],
+            command,
+            t(
+              "An extra line of evidence may cost a few tokens. Coverage refers to exact error headings, locations and help lines at their original coordinates. An edit pair needs both the suggestion and its marker.",
+              "Показать ещё одну значимую строку иногда стоит дополнительных токенов. Учитываются полные заголовки ошибок, адреса и подсказки на исходных местах. Для пары нужны и строка исправления, и указатель под ней."
+            )
+          );
+        } else {
+          select("budget", t("Token cap", "Лимит токенов"), [
+            ["0", t("Uncapped", "Без лимита")],
+            ["400", "400"]
+          ]);
+          const limited = state.budget === "400";
+          const d = data.mixed[state.budget];
+          if (limited)
+            select("policy", t("Follow-up", "Дочитывание"), [
+              ["rest", t("Missing rows when possible", "По возможности недостающее")],
+              ["full", t("Original text", "Весь оригинал")]
+            ]);
+          const field = limited ? state.policy : "full",
+            rates = d.old.changed.full.bounds.map((r) => [String(r[0]), r[0] + "%"]);
+          select(
+            "rate",
+            t("Share of changed replies read back", "Доля дочитанных ответов"),
+            rates
+          );
+          select("order", t("Which replies", "Какие ответы"), [
+            ["2", t("Uniform expectation", "Равновероятно")],
+            ["3", t("Largest inputs first", "Сначала крупные входы")],
+            ["1", t("Cheapest first", "Сначала дешёвые")],
+            ["4", t("Most expensive first", "Сначала дорогие")]
+          ]);
+          const scenario = (obj) => {
+            const range = obj.changed[field].bounds.find((r) => r[0] === Number(state.rate));
+            return obj.counts.shown + obj.counts.pipe + range[Number(state.order)] / 100;
+          };
+          const b = d.new.counts;
+          show(
+            scenario(d.old),
+            scenario(d.new),
+            t("Modeled commands and replies", "Расчёт команд и ответов"),
+            t(
+              "6,212 local tool outputs. The percentage applies only to changed views. Costs are rounded for display.",
+              "6 212 локальных результатов инструментов. Процент относится только к изменённым ответам. Значения округлены для показа."
+            ),
+            [
+              [fmt(d.pairs.smaller), t("shorter first replies", "стали короче")],
+              [fmt(d.pairs.larger), t("longer first replies", "стали длиннее")],
+              [
+                fmt(limited ? b.plain + (b.structured || 0) : b.views),
+                limited
+                  ? t("partial previews in 0.7.0", "неполных обзоров в 0.7.0")
+                  : t("changed replies in 0.7.0", "изменённых ответов в 0.7.0")
+              ]
+            ],
+            limited
+              ? "exactfold -b 400 build.log\nexactfold get ID" +
+                  (field === "rest" ? " --after-preview 400" : "")
+              : "git ls-files | exactfold",
+            t(
+              "The model charges the pipe and any retrieval commands. A rest request requires a numbered, verified preview. Other views use the original. Reading back every result can cost more than reading the input once. Only aggregate counts are included.",
+              "Учтены дописываемая команда и запросы на дочитывание. Вернуть остаток можно после подтверждённого нумерованного обзора. Для остальных ответов учитывается чтение оригинала. Если дочитывать всё, иногда дешевле сразу открыть исходный текст. В отчёте только сводные числа."
+            ),
+            b.source
+          );
+        }
+      }
+      for (const lang of ["en", "ru"]) {
+        by(lang).onclick = () => {
+          ru = lang === "ru";
+          location.hash = lang;
+          draw();
+        };
+      }
+      addEventListener("hashchange", () => {
+        ru = location.hash === "#ru";
+        draw();
+      });
+      by("save").onclick = () => {
+        const link = make("a");
+        const url = URL.createObjectURL(
+          new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" })
+        );
+        link.href = url;
+        link.download = "measurements-0.7.0.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
       };
-      $('rate').oninput = render;
-      $('read').onchange = () => {
-        state[section][1] = $('read').value;
-        render();
-      };
-      setup();
+      draw();
     </script>
   </body>
 </html>

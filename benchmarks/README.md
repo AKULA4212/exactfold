@@ -2,6 +2,33 @@
 
 These checks count text that a person or agent would actually receive, including the recovery header. Every shortened view must fit its requested budget when counted by independent Python `tiktoken`. Each one is read back by ID and compared byte for byte with the input. A missing fact is a miss even when the file can be recovered. An unchanged raw output needs no snapshot.
 
+## Compare 0.6.0 with 0.7.0
+
+Start in a trusted **v0.7.0** tree. Use the same [fixed public data](#set-up-the-fixed-public-data), Python environment and `root` as below. Keep the two binaries in separate, verified directories. For testing the earlier release, use its own tagged benchmark scripts.
+
+```bash
+old=/absolute/path/to/exactfold-0.6.0
+new=/absolute/path/to/exactfold-0.7.0
+pair=("$old" "$new" "$root")
+all=(--manifest benchmarks/projects-0.6.json)
+"$py" benchmarks/batches.py "${pair[@]}" > "$work/locations.json"
+"$py" benchmarks/projections.py "${pair[@]}" > "$work/fields.json"
+"$py" benchmarks/ordinary.py "${pair[@]}" "${all[@]}" > "$work/ordinary.json"
+"$py" benchmarks/ordinary.py "${pair[@]}" "${all[@]}" --budget 400 > "$work/capped.json"
+"$py" benchmarks/search.py "${pair[@]}" "${all[@]}" --git > "$work/search.json"
+"$py" benchmarks/jsonl.py "${pair[@]}" "${all[@]}" > "$work/jsonl.json"
+"$py" benchmarks/followup.py "$old" "$root" --caps 240 400 800 --zero-context > "$work/issues06.json"
+"$py" benchmarks/followup.py "$new" "$root" --caps 240 400 800 --zero-context > "$work/issues07.json"
+"$py" benchmarks/latency.py "${pair[@]}" "${all[@]}" --with-jsonl --rounds 3 > "$work/latency07.json"
+"$py" benchmarks/latency.py "${pair[@]}" "${all[@]}" --with-jsonl --rounds 3 -b 400 > "$work/latency07-cap.json"
+```
+
+- `batches.py` groups locations by Git blob and verifies the selected rows against the Python AST. It charges commands and replies, including a retry after a refused capped request. Its reuse comparison skips a single-location call whenever a previous response already covered every required source row.
+- `projections.py` enumerates distinct regular JSON blobs within each project. Object requests take the first two keys. Root or top-level arrays of at least four objects contribute the first two fields common to every row, in first-row order. Each comparison starts with a retained snapshot on both sides. An oversized page is charged a retry of the full projection. The validator checks object order, numbers and exact coverage.
+- `ordinary.py` also checks path and hit legends, repeated blocks, and the original source bytes. Which previous output can be referenced depends on the earlier choices in each run. Each project starts with a purge of its disposable test store. The independent Python decoder keeps literal antecedents only in memory.
+
+The [aggregate data](../measurements-0.7.0.json) and [method notes](../BENCHMARKS.md) describe exclusions and the modeled readback cost. The private aggregate is separate and cannot be reproduced from these Git repositories.
+
 ## Compare 0.5.1 with 0.6.0
 
 Start in a trusted **v0.6.0** source tree on Linux. Use absolute paths to both executables. The [report](../BENCHMARKS.md) and [aggregate results](../measurements-0.6.0.json) describe this run. The public data contains no user transcripts.

@@ -156,6 +156,63 @@ def exercise(home: Path, commands):
     verify("get", sid, remaining)
     assert verify("get", sid, "--at", "51:5", "-b", "170") == first
     verify("get", sid, "--at", "51:80", status=2)
+    # Batch and row selection must be portable across processor architectures.
+    batch = verify("get", sid, "--at", "51:5,77,91")
+    assert batch.count(b"def job(") == 1 and batch.endswith(src.encode())
+    limited = verify("get", sid, "--at", "51:5,77,91", "-b", "180")
+    assert all(f"result({i})".encode() in limited for i in [49, 75, 89])
+    assert b"rest " in limited
+    verify("get", sid, "--at", "51:5,77,450", status=2)
+    verify("cost", "--at", "51:5,77,91", "--json", raw=src.encode())
+    data = (
+        b'{"a":1.00,"b":-0,"rows":['
+        + b",".join(
+            ('{"name":"поле","value":' + str(i) + ".00}").encode() for i in range(40)
+        )
+        + b"]}"
+    )
+    assert verify("-p", "/b", "-p", "/a", raw=data).endswith(b'{"/b":-0,"/a":1.00}\n')
+    doc = hashlib.sha256(data).hexdigest()[:16]
+    args = ("get", doc, "--each", "/rows", "-p", "/value", "-p", "/name")
+    whole = verify(*args)
+    assert whole.count(b".00,") == 40
+    verify("get", doc, "-p", "/rows", "-p", "/rows/2", status=2)
+    verify("get", doc, "--each", "/rows", "-p", "/x", status=2)
+    cursor = 0
+    values = []
+    while cursor < 40:
+        page = verify(*args, "--skip-rows", str(cursor), "-b", "115")
+        if page.startswith(b"["):
+            heading, page = page.split(b"\n", 1)
+        else:
+            heading = b""
+        chunk = json.loads(page)
+        assert chunk["columns"] == ["/value", "/name"] and chunk["rows"]
+        values.extend(chunk["rows"])
+        cursor = len(values)
+        if cursor < 40:
+            assert f" --skip-rows {cursor} ".encode() in heading
+        else:
+            assert not heading
+    assert values == json.loads(whole)["rows"]
+    assert verify("get", doc) == data
+    dirs = "".join(
+        f"project/lib/dir-{i // 3}/handlers/{chr(97 + i % 26)}_{i:02}.rs"
+        + ("" if i == 89 else "\n" if i % 2 == 0 else "\r\n")
+        for i in range(90)
+    ).encode()
+    records = [
+        "    match self.file_name().unwrap_or_default().to_string_lossy() {",
+        "    return Value::from_object(entries).into_inner()",
+        "    let response = client.get(url).header(tag).send().await?",
+    ]
+    hits = "".join(
+        f"src/lib/entry-{i // 6}.rs:{i * i}:{records[i % 3]}\n" for i in range(1, 76)
+    ).encode()
+    for raw, mode in [(dirs, b"directories"), (hits, b"hits")]:
+        out = verify("--independent", raw=raw)
+        assert out.startswith(b"[" + mode + b" "), out[:40]
+        assert verify("get", hashlib.sha256(raw).hexdigest()[:16]) == raw
     streaming = b"".join(
         (
             json.dumps(
