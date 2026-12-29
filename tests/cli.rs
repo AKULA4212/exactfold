@@ -610,3 +610,155 @@ fn unchanged_requires_real_bytes_and_budget_ignores_forged_accounting() {
     assert!(rebuilt.contains("no prior baseline"));
     assert_eq!(dir.ok(&["get", &id], ""), text);
 }
+
+#[test]
+fn json_fields_are_strict_ordered_and_lossless_for_numbers() {
+    let dir = Sandbox::new();
+    let raw = r#"{"x,y":[1.0500e+02],"a/b":{"~m":-0},"":null,"n":"\u0061","01":true}"#;
+    let id = digest(raw);
+    let args = [
+        "-p",
+        "/a~1b/~0m",
+        "--pointer",
+        "/x,y/0",
+        "-p",
+        "/",
+        "-p",
+        "/01",
+        "-p",
+        "/n",
+    ];
+    let result = "{\"/a~1b/~0m\":-0,\"/x,y/0\":1.0500e+02,\"/\":null,\"/01\":true,\"/n\":\"a\"}\n";
+    assert_eq!(
+        dir.ok(&args, raw),
+        format!("[JSON fields · exactfold get {id}]\n{result}")
+    );
+    let mut get = vec!["get", &id];
+    get.extend(args);
+    assert_eq!(dir.ok(&get, ""), result);
+    assert_eq!(dir.ok(&["get", &id], ""), raw);
+    for other in ["/x,y/01", "/x,y", "/~3", "absent", "", "/x,y/0", "/x,y/0/1"] {
+        dir.bad(&["-p", "/x,y/0", "-p", other], raw.as_bytes());
+    }
+    dir.bad(
+        &["-p", "/a", "-p", "/b"],
+        br#"{"a":1,"b":true,"\u0061":null}"#,
+    );
+    dir.bad(
+        &["-p", "/a", "-p", "/b", "-b", "80"],
+        format!("{{\"a\":\"{}\",\"b\":2}}", "field ".repeat(140)).as_bytes(),
+    );
+}
+
+#[test]
+fn json_table_returns_disjoint_complete_pages_or_nothing() {
+    let dir = Sandbox::new();
+    let rows = (0..119)
+        .map(|i| {
+            format!(
+                r#"{{"x/y":{i}.00,"i":[null,{{"c":"🌍"}}],"z":{}}}"#,
+                i + 1000
+            )
+        })
+        .collect::<Vec<_>>();
+    let raw = format!(r#"{{"a": [{}]}}"#, rows.join(","));
+    let expected = (0..119)
+        .map(|i| format!("[{i}.00,null,\"🌍\"]"))
+        .collect::<Vec<_>>();
+    let id = digest(&raw);
+    let fields = ["--each", "/a", "-p", "/x~1y", "-p", "/i/0", "-p", "/i/1/c"];
+    dir.ok(&["save"], &raw);
+    for cap in [80, 81, 114, 200, 401, 4096] {
+        let cap_text = cap.to_string();
+        let mut next = 0;
+        while next < expected.len() {
+            let at = next.to_string();
+            let mut args = vec!["get", &id, "-b", &cap_text, "--skip-rows", &at];
+            args.extend(fields);
+            let result = dir.ok(&args, "");
+            assert!(count(&result) <= cap);
+            let (title, body) = if result.starts_with('[') {
+                result.split_once('\n').unwrap()
+            } else {
+                ("", result.as_str())
+            };
+            let parsed: Value = serde_json::from_str(body).unwrap();
+            let got = parsed["rows"].as_array().unwrap().len();
+            assert!(got > 0);
+            let end = next + got;
+            assert_eq!(
+                body,
+                format!(
+                    "{{\"columns\":[\"/x~1y\",\"/i/0\",\"/i/1/c\"],\"rows\":[{}]}}\n",
+                    expected[next..end].join(",")
+                )
+            );
+            if end < expected.len() {
+                assert!(
+                    title.starts_with("[preview JSON rows ")
+                        && title.contains(&format!(" · --skip-rows {end} · exactfold get {id}]"))
+                );
+            } else {
+                assert!(title.is_empty());
+            }
+            next = end;
+        }
+    }
+    assert_eq!(dir.ok(&["get", &id], ""), raw);
+}
+
+#[test]
+fn array_validation_covers_skipped_and_unshown_rows() {
+    let dir = Sandbox::new();
+    let raw = br#"[{"a":1},{"a":2}]"#;
+    for args in [
+        vec!["--each", ""],
+        vec!["-p", "/a", "--skip-rows", "1"],
+        vec!["--each", "", "-p", "/a", "--skip-rows", "3"],
+        vec!["--each", "/0", "-p", "/a"],
+        vec!["--each", "", "-p", "/a", "--issues"],
+        vec!["-p", "/a", "--each", "", "-q", "a"],
+    ] {
+        dir.bad(&args, raw);
+    }
+    let long = format!("{{\"a\":\"{}\"}}", "abc ".repeat(150));
+    for raw in [
+        format!("[{{\"b\":0}},{long}]"),
+        format!("[{long},{{\"b\":0}}]"),
+    ] {
+        dir.bad(
+            &["--each", "", "-p", "/a", "--skip-rows", "1"],
+            raw.as_bytes(),
+        );
+        dir.bad(&["--each", "", "-p", "/a", "-b", "80"], raw.as_bytes());
+    }
+    dir.bad(
+        &["--each", "", "-p", "/a", "-b", "80"],
+        format!("[{long}]").as_bytes(),
+    );
+    assert!(!dir.file().exists());
+    assert!(
+        dir.ok(&["--each", "", "-p", "/a"], "[]")
+            .ends_with("{\"columns\":[\"/a\"],\"rows\":[]}\n")
+    );
+    assert!(
+        dir.ok(&["--each", "", "-p", ""], "[null,[],{}]")
+            .ends_with("{\"columns\":[\"\"],\"rows\":[[null],[[]],[{}]]}\n")
+    );
+}
+
+#[test]
+fn json_pointer_limit_is_applied_before_any_storage_write() {
+    let dir = Sandbox::new();
+    let pairs = (0..65)
+        .map(|i| format!("\"key{i}\":{i}"))
+        .collect::<Vec<_>>();
+    let raw = format!("{{{}}}", pairs.join(","));
+    let flags = (0..65)
+        .map(|i| format!("--pointer=/key{i}"))
+        .collect::<Vec<_>>();
+    let args = flags.iter().map(String::as_str).collect::<Vec<_>>();
+    dir.bad(&args, raw.as_bytes());
+    assert!(!dir.file().exists());
+    assert!(dir.ok(&args[..64], &raw).contains("\"/key63\":63}"));
+}

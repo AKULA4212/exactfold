@@ -494,3 +494,108 @@ fn at_uses_the_bounded_project_read_and_checks_the_revision() {
     assert!(content(&answers[2], true).contains("changed"));
     assert!(!dir.file().exists());
 }
+
+#[test]
+fn json_projections_use_one_revision_and_cursor_per_page() {
+    let dir = Sandbox::new();
+    let rows = (0..55)
+        .map(|i| json!({"n":i,"t":"день","skip":"else"}))
+        .collect::<Vec<_>>();
+    let raw = json!({"a":1,"b":true,"rows":rows}).to_string();
+    file(&dir, "table.json", &raw);
+    let rev = digest(&raw);
+    let single = run(
+        &dir,
+        &[call(1, json!({"path":"table.json","pointer":["/b","/a"]}))],
+    );
+    assert_eq!(
+        content(&single[0], false),
+        format!("[JSON fields · rev={rev}]\n{{\"/b\":true,\"/a\":1}}\n")
+    );
+    let mut next = 0;
+    while next < rows.len() {
+        let q = json!({"path":"table.json","rev":rev,"pointer":["/n","/t"],"each":"/rows","skipRows":next,"budget":92});
+        let answer = run(&dir, &[call(2, q)]);
+        let view = content(&answer[0], false);
+        assert!(count(view) <= 92);
+        let (header, body) = view.split_once('\n').unwrap();
+        assert!(header.ends_with(&format!(" · rev={rev}]")));
+        let page: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(page["columns"], json!(["/n", "/t"]));
+        let part = page["rows"].as_array().unwrap();
+        assert!(!part.is_empty());
+        for v in part {
+            assert_eq!(v, &json!([next, "день"]));
+            next += 1;
+        }
+        if next < rows.len() {
+            assert!(header.contains(&format!(" · skipRows {next} · ")));
+        } else {
+            assert!(!header.contains("preview"));
+        }
+    }
+    let too_many = vec!["/a"; 65];
+    for mut args in [
+        json!({"pointer":[]}),
+        json!({"pointer":too_many}),
+        json!({"pointer":[0]}),
+        json!({"pointer":[null]}),
+        json!({"pointer":["/a","/a"]}),
+        json!({"pointer":["/a","/b"],"query":"q"}),
+        json!({"pointer":["/a","/b"],"rev":"0000000000000000"}),
+        json!({"pointer":["/a","/b"],"skipRows":1}),
+        json!({"each":"/rows"}),
+        json!({"each":"/rows","pointer":"/n","skipRows":-1}),
+        json!({"each":"/rows","pointer":"/n","skipRows":1.2}),
+        json!({"each":null,"pointer":"/n"}),
+        json!({"pointer":["/a","/b\n"]}),
+        json!({"each":"/rows","pointer":["/n","/missing"]}),
+    ] {
+        args["path"] = json!("table.json");
+        let answer = run(&dir, &[call(3, args)]);
+        assert!(!content(&answer[0], true).contains("день"));
+    }
+}
+
+#[test]
+fn one_at_list_respects_the_revision_and_never_partially_succeeds() {
+    let dir = Sandbox::new();
+    let input = format!(
+        "def f():\n{}# skip\ndef g():\n    return 7",
+        "    print('inside')\n".repeat(50)
+    );
+    let rev = digest(&input);
+    file(&dir, "module.py", &input);
+    let at = "54:5,22,22";
+    let requests = [
+        call(
+            1,
+            json!({"path":"module.py","at":at,"budget":120,"rev":rev}),
+        ),
+        call(
+            2,
+            json!({"path":"module.py","at":at,"budget":4096,"rev":rev}),
+        ),
+        call(3, json!({"path":"module.py","at":"22,55"})),
+        call(4, json!({"path":"module.py","at":"22,,54"})),
+        call(
+            5,
+            json!({"path":"module.py","at":at,"rev":"1111111111111111"}),
+        ),
+        call(6, json!({"path":"module.py","at":at,"lines":"2"})),
+        call(7, json!({"path":"module.py","at":["22","54"]})),
+    ];
+    let replies = run(&dir, &requests);
+    let cli = Sandbox::new();
+    for (i, budget) in [120, 4096].into_iter().enumerate() {
+        let view = content(&replies[i], false);
+        assert!(count(view) <= budget && !view.contains("# skip"));
+        assert!(view.contains("inside") && view.contains("return 7"));
+        let local = cli.ok(&["--at", at, "-b", &budget.to_string()], &input);
+        assert_eq!(view, local.replacen(" · exactfold get ", " · rev=", 1));
+    }
+    for response in &replies[2..] {
+        assert!(!content(response, true).contains("inside"));
+    }
+    assert!(content(&replies[4], true).contains("changed"));
+}

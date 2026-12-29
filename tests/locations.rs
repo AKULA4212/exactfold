@@ -259,3 +259,132 @@ fn short_history_hints_are_plain_even_when_the_cut_would_split_a_color_code() {
         assert!(body.contains(&format!("identical to recent output · {hint}…]")));
     }
 }
+
+fn repeated_hits() -> String {
+    let files = [
+        "src/a folder/файл.rs",
+        r"C:\src\nested\view.ts",
+        "HEAD:src/command/parse.js",
+    ];
+    let mut s = String::new();
+    for i in 0..90 {
+        let file = files[i / 10 % files.len()];
+        let value = match i % 23 {
+            1 => "npm ERR! request aborted",
+            2 => "error: request failed",
+            3 => "not ok 2 - missing owner",
+            4 => "@B",
+            _ if i % 2 == 0 => "\treturn format!(\"λ-終:{}:{}\", x, y); // trailing  ",
+            _ => "existing @A -- marker and a rounded value -.025E+04",
+        };
+        let ending = if i == 89 {
+            ""
+        } else if i % 2 == 0 {
+            "\n"
+        } else {
+            "\r\n"
+        };
+        write!(s, "{file}:{}:{}:{value}{ending}", i + 1, i % 12 + 1).unwrap();
+    }
+    s
+}
+
+fn directory_list() -> String {
+    (0..90)
+        .map(|i| {
+            let ending = if i == 89 {
+                ""
+            } else if i % 2 == 0 {
+                "\n"
+            } else {
+                "\r\n"
+            };
+            format!(
+                "project/lib/dir-{}/handlers/{}_{i:02}.rs{ending}",
+                i / 3,
+                char::from(b'a' + (i % 26) as u8)
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn hit_legend_reconstructs_each_address_and_excludes_literal_labels() {
+    let source = repeated_hits();
+    let id = digest(&source);
+    let view = render::render(&source, &id, &[], b"", &Options::default());
+    assert_eq!(view.mode, "hits");
+    let (legend, body) = view
+        .text
+        .split_once('\n')
+        .unwrap()
+        .1
+        .split_once("\n--\n")
+        .unwrap();
+    assert!(legend.starts_with("@C = "));
+    let mut restored = body.to_owned();
+    for row in legend.lines() {
+        let (key, quoted) = row.split_once(" = ").unwrap();
+        assert_eq!(key.len(), 2);
+        assert!(key.starts_with('@') && !source.contains(key));
+        assert!(body.matches(key).count() >= 2);
+        let value: String = serde_json::from_str(quoted).unwrap();
+        restored = restored.replace(key, &value);
+    }
+    assert_eq!(expand(&restored), source);
+    for line in source.split_inclusive('\n').filter(|line| {
+        line.contains("npm ERR!") || line.contains("error:") || line.contains("not ok ")
+    }) {
+        assert!(body.contains(line));
+    }
+    assert_eq!(
+        view.text,
+        render::render(&source, &id, &[], b"", &Options::default()).text
+    );
+}
+
+#[test]
+fn file_list_reuses_only_the_previous_directory() {
+    let source = directory_list();
+    let view = render::render(&source, &digest(&source), &[], b"", &Options::default());
+    assert_eq!(view.mode, "directories");
+    let mut last = "";
+    let mut depth = 0;
+    let mut restored = String::new();
+    for row in view.text.split_once('\n').unwrap().1.split_inclusive('\n') {
+        if let Some(name) = row.strip_prefix("=/") {
+            assert!(!last.is_empty() && depth < 16 && !name.contains('/'));
+            restored.push_str(last);
+            restored.push_str(name);
+            depth += 1;
+        } else {
+            last = &row[..row.rfind('/').map_or(0, |i| i + 1)];
+            depth = 1;
+            restored.push_str(row);
+        }
+    }
+    assert_eq!(restored, source);
+}
+
+#[test]
+fn full_search_views_charge_the_legend_and_never_issue_a_preview_receipt() {
+    for s in [repeated_hits(), directory_list()] {
+        let tmp = support::Sandbox::new();
+        let id = digest(&s);
+        let out = tmp.ok(&["--independent"], &s);
+        assert!(out.starts_with("[hits ") || out.starts_with("[directories "));
+        assert_eq!(
+            tmp.ledger()["totals"]["ordinary_filter_delta"],
+            count(&s) - count(&out)
+        );
+        assert_eq!(tmp.ok(&["get", &id], ""), s);
+        let cap = count(&s).to_string();
+        assert_eq!(tmp.ok(&["--independent", "-b", &cap], &s), out);
+        tmp.bad(&["get", &id, "--after-preview", &cap], b"");
+        let preview = tmp.ok(&["--independent", "-b", "180"], &s);
+        assert!(preview.starts_with("[preview ") && count(&preview) <= 180);
+        let rest = tmp.ok(&["get", &id, "--after-preview", "180"], "");
+        assert!(rest.starts_with("[rest ") || rest.starts_with("[full]"));
+        assert_eq!(tmp.ok(&["get", &id], ""), s);
+    }
+}

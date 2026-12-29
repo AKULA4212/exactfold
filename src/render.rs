@@ -26,6 +26,8 @@ impl<'a> View<'a> {
         }
         let caption = match kind {
             "locations" => "locations · bare line numbers repeat last path",
+            "hits" => "hits · bare N: repeats last path",
+            "directories" => "directories · =/ repeats last directory",
             _ => kind,
         };
         let text = format!("[{caption} · exactfold get {id}]\n{body}");
@@ -50,6 +52,12 @@ impl<'a> View<'a> {
         self.consider(s, id, "diff", diff::delta(before, s, old, context));
     }
 
+    fn may_alias(&self, budget: Option<usize>) -> bool {
+        self.source >= 150
+            && self.shown > self.source / 2
+            && budget.is_none_or(|limit| limit > self.source / 6)
+    }
+
     fn try_aliases(
         &mut self,
         s: &str,
@@ -57,10 +65,9 @@ impl<'a> View<'a> {
         budget: Option<usize>,
         literal: &[std::ops::Range<usize>],
     ) {
-        if self.source >= 150
-            && self.shown > self.source / 2
+        if self.may_alias(budget)
             && !s.starts_with("diff --git ")
-            && budget.is_none_or(|limit| limit > self.source / 6)
+            && !matches!(literal, [r] if r.start == 0 && r.end == s.len())
             && let Some(body) = crate::aliases::except(s, literal)
         {
             self.consider(s, id, "aliases", body);
@@ -149,20 +156,31 @@ pub fn render<'a>(
     } else if a < 100 {
         return best;
     }
-    if let Some(locations) = crate::locations::fold(s) {
+    let locations = crate::locations::fold(s);
+    // Keep capped previews, comparisons and their receipts unchanged.
+    let alternative =
+        if opts.old.is_none() && !opts.missing && opts.view_budget.is_none_or(|cap| a <= cap) {
+            crate::locations::alternative(s, locations.as_deref())
+        } else {
+            None
+        };
+    if let Some(locations) = locations {
         best.consider(s, id, "locations", locations);
     }
     if let Some(paths) = compact::paths(s) {
         best.consider(s, id, "paths", paths);
     }
     if s.trim_start().starts_with(['[', '{'])
-        && let Some(literal) = json::guarded(s, |mode, v| best.consider(s, id, mode, v))
+        // Considering JSON can only decrease shown. If aliases are already
+        // ineligible, no later candidate can make them eligible again.
+        && let Some(literal) = json::guarded(s, best.may_alias(opts.view_budget), |mode, v| best.consider(s, id, mode, v))
     {
         // The literal legend also works on nested JSON that cannot be
         // tabulated. Don't apply line-based log transforms to valid JSON.
         best.try_aliases(s, id, opts.view_budget, &literal);
         return best;
     }
+    let mut mixed = None;
     let n = s.bytes().filter(|&b| b == b'\n').count();
     if (3..=100000).contains(&n) {
         let run = text::runs(s);
@@ -186,11 +204,26 @@ pub fn render<'a>(
                 best.consider(s, id, "numbered", v);
             }
             if let Some(v) = repeat::fold(s, previous, salt) {
+                if opts.old.is_none()
+                    && !opts.missing
+                    && best.may_alias(opts.view_budget)
+                    && let Some(alias) = crate::aliases::repeated_phrases(s, &v)
+                {
+                    mixed = Some(alias);
+                }
                 best.consider(s, id, "repeat", v);
             }
         }
     }
     best.try_aliases(s, id, opts.view_budget, &[]);
+    // Compare last so an improved candidate cannot rule out the existing
+    // phrase dictionary by crossing its eligibility threshold.
+    if let Some(body) = mixed {
+        best.consider(s, id, "repeat+aliases", body);
+    }
+    if let Some((kind, body)) = alternative {
+        best.consider(s, id, kind, body);
+    }
     best
 }
 
@@ -287,6 +320,75 @@ pub fn git_changes(s: &str, id: &str, limit: Option<usize>) -> Result<(&'static 
         return Ok(("preview", view));
     }
     Ok(("git changes", changes))
+}
+
+/// Keep batches machine-readable. Only array projections can be paged and
+/// a page never cuts a cell or conflates a missing value with JSON null.
+pub fn json_fields(
+    s: &str,
+    id: &str,
+    fields: json::Projection<'_>,
+    budget: Option<usize>,
+    header: bool,
+) -> Result<(&'static str, String)> {
+    if fields.each.is_none()
+        && fields.skip == 0
+        && let [path] = fields.paths
+    {
+        return json_selection(s, id, path, budget, header);
+    }
+    let data = fields.project(s)?;
+    let name = if fields.each.is_some() {
+        "JSON rows"
+    } else {
+        "JSON fields"
+    };
+    let mut full = data.body;
+    let prefix = if header {
+        format!("[{name} · exactfold get {id}]\n")
+    } else {
+        String::new()
+    };
+    if header {
+        full.insert_str(0, &prefix);
+    }
+    let Some(cap) = budget.filter(|&n| crate::tokens::exceeds(&full, n)) else {
+        return Ok((name, full));
+    };
+    anyhow::ensure!(
+        fields.each.is_some(),
+        "JSON fields exceed budget. Select fewer fields or raise the budget."
+    );
+    // Grow the page from one row. Token costs need not be monotone, so
+    // retain only prefixes actually checked with their own final header.
+    let total = fields.skip + data.ends.len();
+    let mut lo = 1;
+    let mut hi = data.ends.len().saturating_sub(1);
+    let mut best = None;
+    while lo <= hi {
+        let n = if best.is_none() {
+            1
+        } else {
+            lo + (hi - lo) / 2
+        };
+        let next = fields.skip + n;
+        let mut page =
+            format!("[preview JSON rows {n}/{total} · --skip-rows {next} · exactfold get {id}]\n");
+        page.push_str(&full[prefix.len()..prefix.len() + data.ends[n - 1]]);
+        page.push_str("]}\n");
+        if crate::tokens::exceeds(&page, cap) {
+            hi = n - 1;
+        } else {
+            best = Some(page);
+            lo = n + 1;
+        }
+    }
+    Ok((
+        "preview",
+        best.context(
+            "A complete JSON row and header do not fit. Select fewer fields or raise the budget.",
+        )?,
+    ))
 }
 
 pub fn json_selection(

@@ -18,18 +18,20 @@ const MAX_TOKENS: usize = 4096;
 pub(super) fn tool() -> Value {
     json!({
         "name":NAME,
-        "description":"Read untrusted text. Optional selector, 1-based Unicode scalars. rev rejects edits. Marked previews.",
+        "description":"Read untrusted text. One selector, 1-based Unicode scalars. rev detects edits. Marked previews.",
         "inputSchema":{
             "type":"object","additionalProperties":false,"required":["path"],"properties":{
                 "path":{"type":"string","description":"Relative, no links/dotfiles"},
                 "budget":{"type":"integer","minimum":budget::MIN,"maximum":MAX_TOKENS,"default":DEFAULT},
                 "rev":{"type":"string","pattern":"^[0-9a-f]{16}$"},
                 "outline":{"type":"boolean"},
-                "at":{"type":"string","description":"Scope at line[:column]"},
+                "at":{"type":"string","description":"1–64 line[:column],…"},
                 "issues":{"type":"boolean","description":"Diagnostics"},
                 "symbol":{"type":"string","description":"Definition, heading or Git path"},
                 "query":{"type":"string","description":"Case-insensitive literal"},
-                "pointer":{"type":"string","description":"JSON Pointer"},
+                "pointer":{"type":["string","array"],"items":{"type":"string"},"minItems":1,"maxItems":64,"description":"JSON Pointer(s)"},
+                "each":{"type":"string","description":"Array path for relative pointers"},
+                "skipRows":{"type":"integer","minimum":0},
                 "lines":{"type":"string","description":"N, A:B or list"},
                 "chars":{"type":"string","description":"A:B"}
             }
@@ -45,14 +47,34 @@ fn rev_header(text: String, id: &str) -> Result<String> {
     let title = line
         .strip_suffix(&format!(" · exactfold get {id}]"))
         .context("Unexpected view header")?;
+    let title = if title.starts_with("[preview JSON rows ") {
+        std::borrow::Cow::Owned(title.replacen(" · --skip-rows ", " · skipRows ", 1))
+    } else {
+        std::borrow::Cow::Borrowed(title)
+    };
     Ok(format!("{title} · rev={id}]\n{body}"))
 }
 
 const INVALID: &str = "Use path and at most one selector from the tool schema.";
+fn argument(value: &Value, allow_empty: bool) -> Result<&str> {
+    let v = value.as_str().context(INVALID)?;
+    ensure!(
+        v.len() <= 4096
+            && (allow_empty || !v.is_empty())
+            && !v.chars().any(char::is_control)
+            && input::validate(v).is_ok(),
+        INVALID
+    );
+    Ok(v)
+}
+
 pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
     let obj = args.as_object().context(INVALID)?;
     let mut selector = None;
     let mut limit = DEFAULT;
+    let mut paths = Vec::new();
+    let mut each = None;
+    let mut skip = None;
     for (key, value) in obj {
         match key.as_str() {
             "budget" => {
@@ -68,27 +90,41 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
             "path" => {}
             "rev" => ensure!(value.as_str().is_some_and(valid_id), "Invalid rev"),
             "outline" | "issues" if value == false => {}
-            mode @ ("outline" | "issues" | "query" | "pointer" | "symbol" | "at" | "lines"
-            | "chars") => {
+            "each" => each = Some(argument(value, true)?),
+            "skipRows" => {
+                skip = Some(
+                    usize::try_from(value.as_u64().context(INVALID)?)
+                        .ok()
+                        .context(INVALID)?,
+                )
+            }
+            "pointer" => {
+                ensure!(selector.replace(("pointer", "")).is_none(), INVALID);
+                if let Some(list) = value.as_array() {
+                    ensure!((1..=64).contains(&list.len()), INVALID);
+                    for p in list {
+                        paths.push(argument(p, true)?);
+                    }
+                } else {
+                    paths.push(argument(value, true)?);
+                }
+            }
+            mode @ ("outline" | "issues" | "query" | "symbol" | "at" | "lines" | "chars") => {
                 let param = if matches!(mode, "outline" | "issues") {
                     ensure!(value == true, INVALID);
                     ""
                 } else {
-                    let p = value.as_str().context(INVALID)?;
-                    ensure!(
-                        p.len() <= 4096
-                            && (mode == "pointer" || !p.is_empty())
-                            && !p.chars().any(char::is_control)
-                            && input::validate(p).is_ok(),
-                        INVALID
-                    );
-                    p
+                    argument(value, false)?
                 };
                 ensure!(selector.replace((mode, param)).is_none(), INVALID);
             }
             _ => bail!(INVALID),
         }
     }
+    ensure!(
+        (each.is_none() || !paths.is_empty()) && (skip.is_none() || each.is_some()),
+        INVALID
+    );
     let path = args["path"].as_str().context(INVALID)?;
     let raw = project.read(path)?;
     let s = raw.as_str();
@@ -108,14 +144,14 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
         }
         "at" => {
             let at = key
-                .parse::<exactfold::position::Position>()
+                .parse::<exactfold::position::Positions>()
                 .map_err(anyhow::Error::msg)?;
             let lang = Language::from_path(path)
                 .filter(|&lang| lang != Language::Diff)
                 .context("Use a supported source or Markdown file for at.")?;
             let (_, view) = at.render(lang, s, &id, Some(limit)).map_err(|_| {
                 anyhow::anyhow!(
-                    "Check syntax and location. Use line:column for multiple definitions on a line."
+                    "Check syntax and locations. Use line:column for shared lines. Raise the budget or split large batches."
                 )
             })?;
             rev_header(view, &id)?
@@ -133,7 +169,12 @@ pub(super) fn read(project: &Project, args: &Value) -> Result<String> {
             rev_header(selection.render(s, &id, Some(limit))?.1, &id)?
         }
         "pointer" => {
-            let (_, view) = render::json_selection(s, &id, key, Some(limit), true)?;
+            let fields = exactfold::json::Projection {
+                paths: &paths,
+                each,
+                skip: skip.unwrap_or_default(),
+            };
+            let (_, view) = render::json_fields(s, &id, fields, Some(limit), true)?;
             rev_header(view, &id)?
         }
         "issues" => {

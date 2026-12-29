@@ -11,6 +11,8 @@ ExactFold is a local Rust CLI for Linux x86-64 and ARM64. It counts text tokens,
 | Starting point | Command |
 |---|---|
 | A compiler points to line 58 | `exactfold --at 58 src/runner.rs` |
+| Three locations in one file | `exactfold --at 58,61,72 src/runner.rs` |
+| Dependency names and versions | `exactfold --each /packages -p /name -p /version metadata.json` |
 | A check might print thousands of lines | `exactfold run --issues -C 0 -b 400 -- cargo check` |
 | A numbered log preview from `exactfold -b 400 build.log` | `exactfold get ID --after-preview 400` |
 | A stream of nested records | `rg --json 'timeout' src \| exactfold` |
@@ -41,7 +43,7 @@ seq 1 800 | sed '400s/.*/changed/' | exactfold -k example
 
 The first command saves the baseline and prints a short receipt. Its tokens are separate from the 63 above. The example uses generated data. Try `exactfold get @example 398:402` for the changed line and its neighbors or `exactfold get 436ae9782c812a87 400:400` for the old line. Plain `get ID` returns the exact bytes while the snapshot is retained.
 
-**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-demo.html) and open it locally, or run these after installation.
+**Measure before adopting.** Download the [interactive offline demo](https://github.com/AKULA4212/exactfold/releases/download/v0.7.0/exactfold-0.7.0-demo.html) and open it locally, or run these after installation.
 
 ```bash
 exactfold cost --demo
@@ -52,7 +54,7 @@ Choose a cap in the report, then move the slider to see how often you can reopen
 
 ## Install
 
-Download a [0.6.0 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.6.0). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
+Download a [0.7.0 release archive and checksums](https://github.com/AKULA4212/exactfold/releases/tag/v0.7.0). The following Bash commands select your Linux architecture, check the downloaded archive against the published SHA-256 list and run the [user installer](install.sh). Requires curl, GNU coreutils, tar, gzip and `flock`.
 
 ```bash
 (
@@ -62,8 +64,8 @@ Download a [0.6.0 release archive and checksums](https://github.com/AKULA4212/ex
     *) echo "Use a source build on this architecture." >&2; exit 1 ;;
   esac
   cd "$(mktemp -d)"
-  base=https://github.com/AKULA4212/exactfold/releases/download/v0.6.0
-  name=exactfold-0.6.0-linux-$arch
+  base=https://github.com/AKULA4212/exactfold/releases/download/v0.7.0
+  name=exactfold-0.7.0-linux-$arch
   curl -fsSLO "$base/$name.tar.gz"
   curl -fsSLO "$base/SHA256SUMS"
   sha256sum --check --strict --ignore-missing SHA256SUMS
@@ -73,10 +75,10 @@ Download a [0.6.0 release archive and checksums](https://github.com/AKULA4212/ex
 )
 ```
 
-Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.6.0`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
+Put `~/.local/bin` on your `PATH` if needed. The installer places the files under `~/.local/share/exactfold/releases/0.7.0`, saves the previous launcher and switches `~/.local/bin/exactfold`. It leaves shell and agent configuration untouched. To restore the previous command, run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.6.0/install.sh" --rollback
+bash "$HOME/.local/share/exactfold/releases/0.7.0/install.sh" --rollback
 ```
 
 On a first install, rollback removes only the launcher. Versioned files remain. The executable also runs directly from the extracted archive.
@@ -88,7 +90,7 @@ To build **from source**, use `cargo build --release --locked` with current stab
 The archive includes [tour.sh](tour.sh). After installation run
 
 ```bash
-bash "$HOME/.local/share/exactfold/releases/0.6.0/tour.sh"
+bash "$HOME/.local/share/exactfold/releases/0.7.0/tour.sh"
 ```
 
 To test the extracted binary without installing it, use `bash tour.sh ./exactfold` in the extracted directory. The tour needs Bash 4.4+, GNU coreutils, grep, sed and cmp. It works offline in a private temporary directory and creates its own examples. It leaves the active snapshot history alone.
@@ -100,6 +102,8 @@ To test the extracted binary without installing it, use `bash tour.sh ./exactfol
 | A small Git patch | 89 | 71 | All four edit rows and their positions |
 | The definition containing line 99 | 1,083 | 53 | The function against its original source lines |
 | A long line after the same preview | 1,722 | 1,379 | Full reread versus the missing suffix, including the first reply |
+| Two hits in one function | 123 | 63 | Two separate `--at` reads vs one on the same snapshot |
+| Two fields for each of 12 builds | 237 | 85 | Every ID and status in the original order |
 | A two-letter reply | **4** | 7 | Unchanged output and the extra command cost |
 
 These generated examples include modeled command text and the replies. Extra verification reads are excluded. The failed check uses a partial preview. For real patch histories and mixed outputs see [measurements](BENCHMARKS.md).
@@ -158,11 +162,49 @@ The first command in this checkout finds `command_key`. The optional column coun
 
 If a selected preview says `rest 18:37`, read `exactfold get ID 18:37` to complete that selection. After a clipped fragment you can repeat `--at` without the cap. Paths and IDs refer to the captured file, so check the working tree before changing it.
 
+### Read several locations together
+
+A test failure can point into the same function more than once. Give the CLI up to 64 comma-separated locations in a single file.
+
+```bash
+exactfold --at 58,61,72 src/runner.rs
+exactfold get ID --at 58,61,72 -b 400
+exactfold cost --at 58,61,72 src/runner.rs
+```
+
+This example returns `command_key` once and `read_output` once. The result follows file order. Overlapping spans share their common bytes. For two declarations on a line use columns, for example `--at 3:8,3:45`. An invalid or ambiguous position rejects the batch. A location outside a definition can return just its source line.
+
+With a cap, a batch keeps the requested rows before adding context. Each block has a line range, or individual lines use `N|`. For a `rest` hint pass the printed list to `exactfold get ID LIST`. If every target cannot fit, split the list or raise the cap. A single location still supports clipping a long line.
+
+### Select fields across a JSON array
+
+```bash
+exactfold -p /name -p /version package.json
+exactfold --each /builds -p /id -p /ok -b 400 report.json
+exactfold get ID --each /builds -p /id -p /ok --skip-rows 12 -b 400
+```
+
+A single `-p` (`--pointer`) selects a value. Repeat it for a JSON object keyed by the requested JSON Pointers. With `--each`, paths are relative to each element. Use `--each ''` for a root array. For example, two builds can produce the following table.
+
+```json
+{"columns":["/id","/ok"],"rows":[[101,true],[102,false]]}
+```
+
+The array order and spelling of numbers are preserved. Use up to 64 distinct paths without parent/child overlap. A missing field, including one on another page, fails the whole selection. An explicit JSON `null` is a value. Escape `/` as `~1` and `~` as `~0` in keys. Use the same flags and the exact offset after `--skip-rows` in a preview header to request the next page. The example uses 12. Pages contain only complete rows. Increase the cap if one row or a multi-field object cannot fit.
+
+Use `exactfold get ID` for the unmodified document. For just the JSON table without a header, use `get ID --each …` without a budget. A full table still omits all unselected fields.
+
 ### Read search hits or a JSON stream
 
 If you control the search and only need matching lines, try `rg --heading --line-number 'timeout' src` first. For existing `path:line:match` output, a `locations` header means a bare line number repeats the most recent path. ExactFold refreshes the path before a long run becomes hard to follow.
 
 A `JSONL templates` view shares record shapes. Replace each unquoted `?` from left to right with the next value from that row’s array. This preserves the order of records and the spelling of numbers. Use `get ID` for machine input.
+
+Ordinary reads in 0.7.0 also consider these three formats. The size check includes the header and legend.
+
+- `hits` gives a whole repeated match a label such as `@A`. Expand the JSON-quoted values, then restore the last path before any bare line number.
+- `directories` uses `=/` for the last explicit directory. This is display notation only.
+- `repeat+aliases` combines line references and a phrase dictionary. Expand the legend symbols first, then read the line references. A recent-output reference is useful only while that output is in context. Use `--independent` for a fresh read.
 
 ### Navigate a source tree or a patch
 
@@ -216,19 +258,20 @@ Replace `ID` with the printed ID and use names you saved earlier for `@before` a
 
 ## What counts as a saving?
 
-On 6,212 local tool results the ordinary mode returned **23,829 fewer tokens** than 0.5.1. After adding pipeline commands and modeling full reads of 10% of changed views, savings against the original text were **2.33%**. The percentage estimates below charge commands on both the initial view and the follow-up.
+The comparison below counts `o200k_base` tokens. The location and JSON rows include the read commands and responses for already saved files. The ordinary and capped rows count output only. They are separate workloads.
 
-| Same inputs | 0.5.1 | 0.6.0 |
+| Same inputs | 0.6.0 | 0.7.0 |
 |---|---:|---:|
-| Ordinary replies, starting from 4,307,060 tokens | 4,075,016 | 4,051,187 |
-| Replies capped at 400, before follow-ups | 1,625,782 | 1,627,651 |
-| Partial previews at 400 | 2,808 | 2,794 |
-| Net reduction at 400, 10% full reads | 52.15% | 52.10% |
-| Net reduction at 400, 10% readbacks using the rest when supported | 52.15% | **53.71%** |
+| 3,233 locations in 524 groups, separate calls vs one per group | 1,603,392 | **613,589** |
+| Same tasks if previous complete definitions are always reused | 660,731 | **613,589** |
+| 101 arrays, parent values vs the first two common fields | 359,755 | **176,934** |
+| Ordinary output from 3,971 public inputs | 5,226,830 | **5,097,604** |
+| Ordinary output from 6,212 local tool results | 4,051,187 | **4,011,097** |
+| Same local results with a 400-token cap | 1,627,651 | **1,625,554** |
 
-At 400 the new first replies cost slightly more overall. Reading the rest of a plain preview was cheaper than rereading the original in 2,611 of 2,793 cases. It cost more in 178. Reading back every changed reply would cost more than starting with the raw inputs. The 10% rate is a modeling assumption. In separate launch tests, capped calls took 3–5% longer overall. The [timing table](BENCHMARKS.md#launch-time) includes the control.
+**Readback matters.** On the local sample, ordinary replies shrank in 582 cases and grew in 36. Which lines are eligible for reuse changes with earlier answers. Counting pipeline commands and modeling full reads of 10% of changed replies, the reduction from the original 4,307,060 tokens went from **2.33% to 2.91%**. Under a 400-token cap, using the rest when available, it went from **53.71% to 53.74%**. The second scenario allows partial answers. A higher readback rate can erase the savings.
 
-[Download the interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.6.0/exactfold-0.6.0-benchmarks.html) · [Methods and limitations](BENCHMARKS.md) · [Reproduce the public checks](benchmarks/README.md). Open the downloaded HTML locally to choose a cap, readback policy and language. These measurements count `o200k_base` text. They cannot predict subscription limits, prompt caching or how well a model will solve a task.
+The array workload is concentrated in two repositories. The Python checks use an independent syntax tree and compare the selected bytes. A batch that exceeds its cap can fail. The [interactive comparison](https://github.com/AKULA4212/exactfold/releases/download/v0.7.0/exactfold-0.7.0-benchmarks.html) lets you vary reuse and readback assumptions offline. See [methods and limitations](BENCHMARKS.md) and [public checks](benchmarks/README.md). Text counts cannot predict subscription limits, prompt caching or task success.
 
 - Ordinary views must save at least 36 tokens and 10% including their header. Candidates include runs, numeric templates, shared paths, JSON tables and short legends for repeated phrases. A legend maps each symbol to a JSON-quoted string. The original remains retrievable.
 - `-b N` explicitly permits a partial preview, minimum 80 tokens including the header. Each pack has a shared cap. Search results and symbol selections are also subsets. A missing line in a preview proves nothing about the original.

@@ -131,7 +131,15 @@ def measure(clients, raw, excluded):
         row = cli.measure([], raw, text, n)
         shown.append(row["shown"])
         summary["pipe"] = row["pipe"]
-        for k in ("shown", "locations", "changes", "alias", "full_get", "short_get"):
+        for k in (
+            "shown",
+            "locations",
+            "hits",
+            "changes",
+            "alias",
+            "full_get",
+            "short_get",
+        ):
             summary[k + "_" + label] += row[k]
     old, new = shown
     summary["wins" if old > new else "losses" if old < new else "ties"] += 1

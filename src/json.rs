@@ -263,29 +263,141 @@ impl Value<'_> {
     }
 }
 
+/// Compile the path once. Relative columns are reused for every member of an array.
+struct Pointer<'a>(Vec<Cow<'a, str>>);
+
+impl<'a> Pointer<'a> {
+    fn new(path: &'a str) -> Result<Self> {
+        const GUIDE: &str = "Use a JSON pointer such as /results/0/name";
+        ensure!(path.is_empty() || path.starts_with('/'), GUIDE);
+        let mut keys = Vec::new();
+        for key in path.split('/').skip(1) {
+            ensure!(keys.len() < 256, "JSON pointer exceeds the supported depth");
+            keys.push(if key.contains('~') {
+                ensure!(
+                    key.split('~').skip(1).all(|p| p.starts_with(['0', '1'])),
+                    GUIDE
+                );
+                Cow::Owned(key.replace("~1", "/").replace("~0", "~"))
+            } else {
+                Cow::Borrowed(key)
+            });
+        }
+        Ok(Self(keys))
+    }
+
+    fn lookup<'b, 's>(&self, root: &'b Value<'s>) -> Option<&'b Value<'s>> {
+        self.0.iter().try_fold(root, |v, key| v.child(key))
+    }
+}
+
+fn document(s: &str) -> Result<Value<'_>> {
+    parse(s).ok_or_else(|| anyhow::anyhow!("Expected unambiguous UTF-8 JSON with unique keys"))
+}
+
 pub fn pointer(s: &str, path: &str) -> Result<String> {
-    ensure!(
-        path.is_empty() || path.starts_with('/'),
-        "Use a JSON pointer such as /results/0/name"
-    );
-    let keys = path.split('/').skip(1);
-    for key in keys.clone() {
-        ensure!(
-            key.split('~').skip(1).all(|p| p.starts_with(['0', '1'])),
-            "Use a JSON pointer such as /results/0/name"
-        );
-    }
-    let Some(value) = parse(s) else {
-        bail!("Expected unambiguous UTF-8 JSON with unique keys");
-    };
-    let mut v = &value;
-    for key in keys {
-        let decoded = key.replace("~1", "/").replace("~0", "~");
-        v = v
-            .child(&decoded)
-            .ok_or_else(|| anyhow::anyhow!("JSON pointer does not exist"))?;
-    }
+    let path = Pointer::new(path)?;
+    let value = document(s)?;
+    let v = path
+        .lookup(&value)
+        .ok_or_else(|| anyhow::anyhow!("JSON pointer does not exist"))?;
     Ok(v.compact() + "\n")
+}
+
+/// A batch is strict, including rows beyond the current page. Overlapping
+/// subtrees would multiply the size of the document when copied.
+#[derive(Clone, Copy)]
+pub struct Projection<'a> {
+    pub paths: &'a [&'a str],
+    pub each: Option<&'a str>,
+    pub skip: usize,
+}
+
+pub(crate) struct Projected {
+    pub body: String,
+    /// Byte offsets just after each complete row, before the next comma.
+    pub ends: Vec<usize>,
+}
+
+impl Projection<'_> {
+    pub(crate) fn project(self, s: &str) -> Result<Projected> {
+        ensure!(
+            (1..=64).contains(&self.paths.len()),
+            "Select 1 to 64 JSON pointers"
+        );
+        ensure!(
+            self.each.is_some() || self.skip == 0,
+            "Skipping rows requires an array"
+        );
+        // A column name can be shown even for an empty array.
+        for path in self.paths {
+            crate::input::validate(path)?;
+        }
+        let paths = self
+            .paths
+            .iter()
+            .map(|p| Pointer::new(p))
+            .collect::<Result<Vec<_>>>()?;
+        for (i, p) in paths.iter().enumerate() {
+            ensure!(
+                paths[..i]
+                    .iter()
+                    .all(|q| !p.0.starts_with(&q.0) && !q.0.starts_with(&p.0)),
+                "Choose distinct JSON pointers without parent/child overlap"
+            );
+        }
+        let root = document(s)?;
+        let mut body = String::new();
+        let mut ends = Vec::new();
+        if let Some(array) = self.each {
+            let Some(Value::Array(rows)) = Pointer::new(array)?.lookup(&root) else {
+                bail!("Expected a JSON array at the selected pointer")
+            };
+            ensure!(self.skip <= rows.len(), "Row offset exceeds array length");
+            body.push_str("{\"columns\":");
+            body.push_str(&fields(self.paths.iter().copied()));
+            body.push_str(",\"rows\":[");
+            for (i, row) in rows.iter().enumerate() {
+                if i > self.skip {
+                    body.push(',');
+                }
+                if i >= self.skip {
+                    body.push('[');
+                }
+                for (j, path) in paths.iter().enumerate() {
+                    let Some(v) = path.lookup(row) else {
+                        bail!("Missing JSON field in array element {i}, column {}", j + 1);
+                    };
+                    if i >= self.skip {
+                        if j > 0 {
+                            body.push(',');
+                        }
+                        v.emit(&mut body, None);
+                    }
+                }
+                if i >= self.skip {
+                    body.push(']');
+                    ends.push(body.len());
+                }
+            }
+            body.push_str("]}\n");
+        } else {
+            body.push('{');
+            for (i, path) in paths.iter().enumerate() {
+                let Some(v) = path.lookup(&root) else {
+                    bail!("JSON pointer {} does not exist", i + 1);
+                };
+                if i != 0 {
+                    body.push(',');
+                }
+                body.push_str(&quote(self.paths[i]));
+                body.push(':');
+                v.emit(&mut body, None);
+            }
+            body.push_str("}\n");
+        }
+        Ok(Projected { body, ends })
+    }
 }
 
 type Selected<'a> = (Vec<&'a str>, &'a [Value<'a>]);
@@ -426,13 +538,14 @@ fn tables(
 }
 
 pub fn candidates(s: &str, consider: impl FnMut(&'static str, String)) -> bool {
-    guarded(s, consider).is_some()
+    guarded(s, false, consider).is_some()
 }
 
 /// Return the rows that must also stay literal in a phrase dictionary.
 /// None means the input was not a supported JSON or JSONL document.
 pub(crate) fn guarded(
     s: &str,
+    check_aliases: bool,
     mut consider: impl FnMut(&'static str, String),
 ) -> Option<Vec<std::ops::Range<usize>>> {
     if let Some(root) = parse(s) {
@@ -455,7 +568,7 @@ pub(crate) fn guarded(
         }
         consider("JSON", root.compact() + "\n");
         let mut protected = Vec::new();
-        if s.len() <= crate::aliases::MAX_SOURCE && root.diagnostic() {
+        if check_aliases && s.len() <= crate::aliases::MAX_SOURCE && root.diagnostic() {
             protected.push(0..s.len());
         }
         return Some(protected);
@@ -551,4 +664,24 @@ fn valid_label(label: &str) -> bool {
                         | ParagraphSeparator
                 )
         })
+}
+
+#[test]
+fn skipping_unused_alias_guards_keeps_json_candidates_and_jsonl_diagnostics() {
+    for s in [
+        r#"{"message":"line\nFATAL: no config"}"#,
+        "{\"message\":\"done\"}\n{\"message\":\"line\\nFATAL: no config\"}\n",
+    ] {
+        let mut yes = Vec::new();
+        let mut no = Vec::new();
+        let guarded_rows = guarded(s, true, |k, v| yes.push((k, v))).unwrap();
+        let unguarded_rows = guarded(s, false, |k, v| no.push((k, v))).unwrap();
+        assert_eq!(yes, no);
+        assert_eq!(guarded_rows.len(), 1);
+        if s.contains('\n') {
+            assert_eq!(unguarded_rows, guarded_rows);
+        } else {
+            assert!(unguarded_rows.is_empty());
+        }
+    }
 }

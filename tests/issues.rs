@@ -801,3 +801,76 @@ fn a_failed_process_preview_is_bound_to_mode_id_cap_and_context() {
         dir.bad(args, b"");
     }
 }
+
+#[test]
+fn compiler_preview_keeps_the_replacement_and_recovers_the_example() {
+    let dir = Sandbox::new();
+    let raw = concat!(
+        "error[E0308]: mismatched types\n",
+        "  --> src/queue.rs:37:13\n",
+        "   |\n",
+        "37 |     enqueue(service.cache(queue.value(), pending.job().item(), stack.pop()).length());\n",
+        "   |             ^^^^^^^^^^^^^^\n",
+        "   |\n",
+        "help: borrow the value here\n",
+        "   |\n",
+        "37 |     enqueue(&value);\n",
+        "   |             +\n",
+        "   |\n",
+        "   = note: the argument must be a reference\n",
+    ).to_owned() + &"progress\n".repeat(45) + "finished\n";
+    let p = dir.call(
+        "test",
+        &[
+            "run",
+            "--issues",
+            "-C",
+            "0",
+            "-b",
+            "84",
+            "--",
+            "/bin/sh",
+            "-c",
+            "cat; exit 17",
+        ],
+        raw.as_bytes(),
+    );
+    assert_eq!(p.status.code(), Some(17));
+    let out = String::from_utf8(p.stdout).unwrap();
+    assert!(out.starts_with("[preview ") && count(&out) <= 84);
+    let first = complete_rows(&out, &raw);
+    for i in [0, 1, 6, 8, 9] {
+        assert!(first.contains(&i), "{out}");
+    }
+    assert!(!first.contains(&3));
+    let id = digest(&raw);
+    let next = dir.ok(
+        &["get", &id, "--issues", "-C", "0", "--after-preview", "84"],
+        "",
+    );
+    let rest = complete_rows(&next, &raw);
+    assert!(rest.contains(&3));
+    assert!(rest.is_disjoint(&first));
+    assert_eq!(dir.ok(&["get", &id], ""), raw);
+}
+
+#[test]
+fn a_status_line_cannot_displace_the_highlighted_type_and_value() {
+    let raw = concat!(
+        "error[E0308]: mismatched types\n",
+        "  --> channels.rs:50:24\n",
+        "   |\n",
+        "50 |     let channel: u32 = \"experimental\";\n",
+        "   |                  ---   ^^^^^^^^^^^^^^ expected `u32`, found `&str`\n",
+        "   |                  |\n",
+        "   |                  expected due to this\n\n",
+        "error: aborting due to 1 previous error\n\n",
+        "For more information about this error, try `rustc --explain E0308`.\n",
+    );
+    let (_, view) = issues::render(raw, &digest(raw), 0, Some(80), true, Some("exit 17")).unwrap();
+    assert!(
+        view.contains("let channel: u32 = \"experimental\";"),
+        "{view}"
+    );
+    assert!(count(&view) <= 80);
+}

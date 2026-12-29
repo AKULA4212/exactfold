@@ -5,9 +5,12 @@ use crate::{
     tokens,
 };
 use anyhow::{Context, Result, ensure};
-use std::{fmt, str::FromStr};
+use std::{
+    fmt::{self, Write as _},
+    str::FromStr,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     line: usize,
     column: Option<usize>,
@@ -122,9 +125,19 @@ fn innermost(entries: &[Entry], start: usize, end: usize) -> Result<Option<&Entr
     Ok(found)
 }
 
+fn line_offsets(s: &str) -> Vec<usize> {
+    let mut offsets = vec![0];
+    offsets.extend(s.match_indices('\n').map(|(i, _)| i + 1));
+    if !s.ends_with('\n') && !s.is_empty() {
+        offsets.push(s.len());
+    }
+    offsets
+}
+
 struct Selection<'a> {
     source: &'a str,
-    offsets: Vec<usize>,
+    offsets: &'a [usize],
+    line_only: bool,
     point: Position,
     target: usize,
     first: usize,
@@ -144,15 +157,15 @@ impl Position {
         id: &str,
         budget: Option<usize>,
     ) -> Result<(&'static str, String)> {
-        self.select(lang, s)?.render(id, budget)
+        let offsets = line_offsets(s);
+        let (target, a, b) = self.locate(lang, s, &offsets)?;
+        let index = lang.index(s, &[], false, Some(&[(a, b)]))?;
+        let entry = innermost(&index.entries, a, b)?;
+        self.select(lang, s, &offsets, target, entry)?
+            .render(id, budget)
     }
 
-    fn select(self, lang: Language, s: &str) -> Result<Selection<'_>> {
-        let mut offsets = vec![0];
-        offsets.extend(s.match_indices('\n').map(|(i, _)| i + 1));
-        if !s.ends_with('\n') && !s.is_empty() {
-            offsets.push(s.len());
-        }
+    fn locate(self, lang: Language, s: &str, offsets: &[usize]) -> Result<(usize, usize, usize)> {
         ensure!(self.line < offsets.len(), "Line outside the source");
         let (left, right) = (offsets[self.line - 1], offsets[self.line]);
         let (target, a, b) = if let Some(col) = self.column {
@@ -166,9 +179,19 @@ impl Position {
             (left, left, right)
         };
 
-        let index = lang.index(s, &[], false, Some((a, b)))?;
+        Ok((target, a, b))
+    }
+
+    fn select<'a>(
+        self,
+        lang: Language,
+        s: &'a str,
+        offsets: &'a [usize],
+        target: usize,
+        entry: Option<&Entry>,
+    ) -> Result<Selection<'a>> {
         let name = lang.as_str();
-        let (first, last, start, end, title, label) = match innermost(&index.entries, a, b)? {
+        let (first, last, start, end, title, label) = match entry {
             Some(e) => {
                 let first = offsets.partition_point(|&p| p <= e.start);
                 let last = offsets.partition_point(|&p| p < e.end);
@@ -203,8 +226,8 @@ impl Position {
             None => (
                 self.line,
                 self.line,
-                left,
-                right,
+                offsets[self.line - 1],
+                offsets[self.line],
                 format!("{name} line only"),
                 String::new(),
             ),
@@ -216,6 +239,7 @@ impl Position {
         Ok(Selection {
             source: s,
             offsets,
+            line_only: entry.is_none(),
             point: self,
             target,
             first,
@@ -379,5 +403,257 @@ impl Selection<'_> {
             "Raise the budget to show this location"
         );
         Ok(out)
+    }
+}
+
+const MAX_POINTS: usize = 64;
+
+/// Keep the original argument order for cost modeling. Coordinate validation
+/// and rendering share one source snapshot regardless of the number of points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Positions(Vec<Position>);
+
+impl FromStr for Positions {
+    type Err = &'static str;
+
+    fn from_str(arg: &str) -> Result<Self, Self::Err> {
+        let mut points = Vec::new();
+        for word in arg.split(',') {
+            if points.len() == MAX_POINTS {
+                return Err("Use at most 64 comma-separated locations");
+            }
+            points.push(word.parse()?);
+        }
+        Ok(Self(points))
+    }
+}
+
+impl fmt::Display for Positions {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, point) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.write_str(",")?;
+            }
+            point.fmt(out)?;
+        }
+        Ok(())
+    }
+}
+
+type Span = (usize, usize);
+
+// Byte intervals, not line numbers: two unrelated methods can share a row.
+fn union(mut spans: Vec<Span>, join_at: impl Fn(usize) -> bool) -> Vec<Span> {
+    spans.sort_unstable();
+    let mut out = Vec::<Span>::with_capacity(spans.len());
+    for (a, b) in spans {
+        if let Some(last) = out.last_mut()
+            && (a < last.1 || (a == last.1 && join_at(a)))
+        {
+            last.1 = last.1.max(b);
+        } else {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+fn windows(points: &[Selection<'_>], full: &[Span], radius: usize) -> Vec<Span> {
+    union(
+        points
+            .iter()
+            .map(|p| {
+                let row = p.point.line;
+                let lo = row.saturating_sub(radius).max(p.first);
+                let hi = row.saturating_add(radius).min(p.last);
+                (p.start.max(p.offsets[lo - 1]), p.end.min(p.offsets[hi]))
+            })
+            .collect(),
+        // Adjacent target rows in one scope need a single label. Keep
+        // independent scopes separate, even when they touch on the same row.
+        |a| full.binary_search_by_key(&a, |&(start, _)| start).is_err(),
+    )
+}
+
+// Subtract the shown bytes before converting gaps back to line ranges.
+// A partial edge cannot be recovered with a line selector. Avoid hints that
+// would pull unrelated code into a subsequent get or exceed its range limit.
+fn remainder(full: &[Span], shown: &[Span], offsets: &[usize]) -> Option<String> {
+    let mut gaps = Vec::<Span>::new();
+    let mut gap = |from: usize, to: usize| {
+        if from < to {
+            if let Some(last) = gaps.last_mut()
+                && last.1 == from
+            {
+                last.1 = to;
+            } else {
+                gaps.push((from, to));
+            }
+        }
+    };
+    let mut visible = shown.iter().copied().peekable();
+    for &(start, end) in full {
+        let mut cursor = start;
+        while let Some((a, b)) = visible.next_if(|&(a, _)| a < end) {
+            gap(cursor, a);
+            cursor = b;
+        }
+        gap(cursor, end);
+    }
+    if gaps.is_empty() || gaps.len() > MAX_POINTS {
+        return None;
+    }
+    let mut rest = String::new();
+    for (from, to) in gaps {
+        let first = offsets.binary_search(&from).ok()? + 1;
+        let last = offsets.binary_search(&to).ok()?;
+        if !rest.is_empty() {
+            rest.push(',');
+        }
+        write!(rest, "{first}").ok()?;
+        if first != last {
+            write!(rest, ":{last}").ok()?;
+        }
+    }
+    Some(rest)
+}
+
+impl Positions {
+    pub fn render(
+        &self,
+        lang: Language,
+        s: &str,
+        id: &str,
+        budget: Option<usize>,
+    ) -> Result<(&'static str, String)> {
+        if self.0.len() == 1 {
+            return self.0[0].render(lang, s, id, budget);
+        }
+        let mut coords = self.clone();
+        coords.0.sort_unstable();
+        coords.0.dedup();
+        if coords.0.len() == 1 {
+            return coords.0[0].render(lang, s, id, budget);
+        }
+        let offsets = line_offsets(s);
+        let queries = coords
+            .0
+            .iter()
+            .map(|&point| {
+                point
+                    .locate(lang, s, &offsets)
+                    .with_context(|| format!("Invalid location {point}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let focus = union(queries.iter().map(|&(_, a, b)| (a, b)).collect(), |_| true);
+        let index = lang.index(s, &[], false, Some(&focus))?;
+        let mut points = Vec::with_capacity(queries.len());
+        for (&point, (target, a, b)) in coords.0.iter().zip(queries) {
+            let entry = innermost(&index.entries, a, b)
+                .with_context(|| format!("Ambiguous location {point}. Use --at LINE:COLUMN."))?;
+            points.push(point.select(lang, s, &offsets, target, entry)?);
+        }
+        let limit = budget.unwrap_or(usize::MAX);
+        ensure!(limit >= budget::MIN, "Budget too small");
+        let name = lang.as_str();
+        let full = union(points.iter().map(|p| (p.start, p.end)).collect(), |_| false);
+        let locations = format!("at {coords}");
+        let compact = format!("{} locations", points.len());
+        let display = |blocks: &[Span], preview: bool, rest: Option<&str>| {
+            let mut rows = String::new();
+            for &(a, b) in blocks {
+                let body = &s[a..b];
+                if budget.is_some() && tokens::exceeds(body, limit) {
+                    return None;
+                }
+                let first = offsets.partition_point(|&v| v <= a);
+                let last = offsets.partition_point(|&v| v < b);
+                if !rows.is_empty() && !rows.ends_with('\n') {
+                    rows.push('\n');
+                }
+                rows.push('[');
+                crate::ranges::span(&mut rows, first - 1, last);
+                if a != offsets[first - 1] || b != offsets[last] {
+                    rows.push_str(" fragment");
+                } else if first == last && points.iter().any(|p| p.line_only && p.first == first) {
+                    rows.push_str(" line only");
+                }
+                rows.push_str("]\n");
+                rows.push_str(body);
+            }
+            let prefix = if preview { "preview " } else { "" };
+            let hint = rest.map(|r| format!(" · rest {r}")).unwrap_or_default();
+            for label in [&locations, &compact] {
+                let out = format!("[{prefix}{name} · {label}{hint} · exactfold get {id}]\n{rows}");
+                if budget.is_none() || !tokens::exceeds(&out, limit) {
+                    return Some(out);
+                }
+            }
+            None
+        };
+        if let Some(out) = display(&full, false, None) {
+            return Ok(("position", out));
+        }
+        // Every point gets its requested row before any point gets context.
+        // Never skip an expensive location or clip between two columns.
+        let center = windows(&points, &full, 0);
+        let rest = remainder(&full, &center, &offsets);
+        // A single N| prefix per row is cheaper for scattered targets.
+        // Never number a partial source row as though it were complete.
+        let requested = |rest: Option<&str>| {
+            let hint = rest.map(|r| format!(" · rest {r}")).unwrap_or_default();
+            let mut out = format!("[preview {name} · {compact}{hint} · exactfold get {id}]\n");
+            for &(a, b) in &center {
+                let first = offsets.binary_search(&a).ok()? + 1;
+                offsets.binary_search(&b).ok()?;
+                if tokens::exceeds(&s[a..b], limit) {
+                    return None;
+                }
+                for (i, row) in s[a..b].split_inclusive('\n').enumerate() {
+                    write!(out, "{}|{row}", first + i).ok()?;
+                }
+            }
+            (!tokens::exceeds(&out, limit)).then_some(out)
+        };
+        let preferred = rest
+            .as_deref()
+            .and_then(|r| display(&center, true, Some(r)).or_else(|| requested(Some(r))));
+        let mut hints = preferred.is_some();
+        let mut out = preferred
+            .or_else(|| display(&center, true, None))
+            .or_else(|| requested(None))
+            .context("Raise the budget or split --at to show every location")?;
+        let mut low = 0;
+        let mut high = points
+            .iter()
+            .map(|p| (p.point.line - p.first).max(p.last - p.point.line))
+            .max()
+            .unwrap();
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            let visible = windows(&points, &full, mid);
+            // As windows merge, the remaining ranges can get shorter.
+            // Try the hint again, even if it did not fit around the center.
+            let rest = remainder(&full, &visible, &offsets);
+            let better = rest
+                .as_deref()
+                .and_then(|r| display(&visible, true, Some(r)));
+            if better.is_some() {
+                hints = true;
+            }
+            if let Some(view) = better.or_else(|| {
+                if hints {
+                    None
+                } else {
+                    display(&visible, true, None)
+                }
+            }) {
+                low = mid;
+                out = view;
+            } else {
+                high = mid - 1;
+            }
+        }
+        Ok(("preview", out))
     }
 }

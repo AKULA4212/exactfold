@@ -327,6 +327,32 @@ pub fn phrases(s: &str) -> Option<String> {
 
 pub(crate) const MAX_SOURCE: usize = 160 * 1024;
 
+/// A repeated block and a phrase dictionary may save space on different
+/// lines. Never rename a generated location or introduce a second meaning
+/// for literal markers in user input. Decode the phrases first.
+pub(crate) fn repeated_phrases(source: &str, folded: &str) -> Option<String> {
+    if folded.len() < 300
+        || folded.len() > MAX_SOURCE
+        || source.contains("[L")
+        || source.starts_with("diff --git ")
+        || source.contains('\x1b')
+        // A hidden part of the original can contain one of the symbols.
+        // Leave those sources to the original, collision-aware selectors.
+        || (!source.is_ascii() && KEYS.iter().any(|&key| source.contains(key)))
+    {
+        return None;
+    }
+    let mut at = 0;
+    let mut spans = Vec::new();
+    for row in folded.split_inclusive('\n') {
+        if row.starts_with("[L") {
+            spans.push(at..at + row.len());
+        }
+        at += row.len();
+    }
+    except(folded, &spans)
+}
+
 pub(crate) fn except(s: &str, literal: &[std::ops::Range<usize>]) -> Option<String> {
     if !(300..=MAX_SOURCE).contains(&s.len()) || s.contains('\x1b') {
         return None;

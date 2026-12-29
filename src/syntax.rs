@@ -163,7 +163,7 @@ fn extra_scope(n: Node<'_>, start: usize, text: &str) -> Option<Entry> {
 pub(super) fn index(
     map: &mut Index<'_>,
     related: bool,
-    focus: Option<(usize, usize)>,
+    focus: Option<&[(usize, usize)]>,
 ) -> Result<()> {
     let text = map.text;
     let lang = map.lang;
@@ -229,16 +229,15 @@ pub(super) fn index(
                 start = at;
             }
         }
-        // The entire file was parsed and checked above. For one location
-        // only its containing subtrees can contribute names. Still visit the
-        // children of export/declaration wrappers and track leading comments.
-        let relevant = focus.is_none_or(|(a, b)| {
-            start < b && n.end_byte() > a || stack.last().is_some_and(|frame| frame.wraps)
+        // For location requests, visit only containing subtrees and the
+        // children of wrappers. The focus intervals are sorted and disjoint.
+        let hit = focus.is_some_and(|ranges| {
+            let i = ranges.partition_point(|&(_, end)| end <= start);
+            ranges.get(i).is_some_and(|&(a, _)| a < n.end_byte())
         });
+        let relevant = focus.is_none() || hit || stack.last().is_some_and(|frame| frame.wraps);
         if relevant && n.is_named() && !n.is_extra() {
-            if let Some((a, b)) = focus
-                && start < b
-                && n.end_byte() > a
+            if hit
                 && matches!(
                     lang,
                     Language::JavaScript | Language::TypeScript | Language::Tsx

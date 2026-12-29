@@ -174,7 +174,42 @@ if grep -Fq -- '--after-preview ' options; then
     printf '\n'
 fi
 
-# 6. A very short result costs more to wrap.
+# 6. Reuse an existing snapshot. Count both commands and responses.
+if grep -Fq -- '--each ' options; then
+    id=$(sha256sum handlers.py)
+    id=${id:0:16}
+    ef get "$id" --at 98 > one
+    ef get "$id" --at 99 > two
+    ef get "$id" --at 98,99 > both
+    tail -n +2 one | cmp - <(tail -n +2 two)
+    tail -n +2 one | cmp - <(tail -n +3 both)
+    row 'Two hits in one function' 'Два совпадения в одной функции' \
+        "$(tokens one two)" "$(tokens both)" \
+        "exactfold get $id --at 98"$'\n'"exactfold get $id --at 99" \
+        "exactfold get $id --at 98,99"
+    evidence < both
+
+    printf '{"builds":[' > builds.json
+    printf '{"columns":["/id","/ok"],"rows":[' > expected
+    for ((i=1; i<=12; i++)); do
+        ok=true
+        if ((i==8)); then ok=false; fi
+        if ((i>1)); then printf ',' >> builds.json; printf ',' >> expected; fi
+        printf '{"id":%d,"ok":%s,"platform":"Linux","artifact":"cli-%d.zip"}' "$i" "$ok" "$i" >> builds.json
+        printf '[%d,%s]' "$i" "$ok" >> expected
+    done
+    printf ']}\n' >> builds.json
+    printf ']}\n' >> expected
+    ef --each /builds -p /id -p /ok builds.json > table
+    tail -n +2 table | cmp - expected
+    check_original builds.json
+    row 'Two fields per build' 'Два поля каждой сборки' \
+        "$(tokens builds.json)" "$(tokens table)" \
+        'cat builds.json' 'exactfold --each /builds -p /id -p /ok builds.json'
+    evidence < table
+fi
+
+# 7. A very short result costs more to wrap.
 printf 'OK\n' > tiny
 ef < tiny > same
 cmp tiny same

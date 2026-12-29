@@ -507,3 +507,51 @@ fn reading_only_the_remainder_includes_its_command_and_each_fallback() {
         assert_eq!(large["total_with_fallback"], with_remainder - small_reopens);
     }
 }
+
+#[test]
+fn projections_include_columns_array_and_offset_in_the_command_cost() {
+    let raw = r#"{"records":[{"a":1,"b":2},{"a":3,"b":4}],"x":true,"private-fixture":1}"#;
+    compare(raw, &["-p", "/x", "-p", "/private-fixture"], 100);
+    compare(raw, &["--each", "/records", "-p", "/b", "-p", "/a"], 80);
+    let tmp = Sandbox::new();
+    let report = ledger(
+        &tmp,
+        &[
+            "--each",
+            "/records",
+            "--skip-rows",
+            "1",
+            "-p",
+            "/a",
+            "-p",
+            "/b",
+            "-b",
+            "90",
+        ],
+        raw,
+    );
+    assert_eq!(
+        report["views"][2]["pipe_tokens"],
+        count(" | exactfold --each '/records' --skip-rows 1 --pointer '/a' --pointer '/b' -b 90")
+    );
+    assert!(!tmp.file().exists());
+}
+
+#[test]
+fn multiple_locations_price_the_entire_argument_and_shared_reply() {
+    let data = format!(
+        "def f():\n{}def g():\n    return 7\n",
+        "    print('sample')\n".repeat(50)
+    );
+    let flags = ["--at", "53:5,21,21"];
+    compare(&data, &flags, 120);
+    compare(&data, &flags, 900);
+    let dir = Sandbox::new();
+    let summary = ledger(&dir, &flags, &data);
+    assert_eq!(
+        summary["views"][2]["pipe_tokens"],
+        count(" | exactfold --at 53:5,21,21 -b 400")
+    );
+    dir.bad(&["cost", "--at", "1,72"], data.as_bytes());
+    assert!(!dir.file().exists());
+}

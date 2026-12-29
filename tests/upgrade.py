@@ -61,12 +61,19 @@ def check(old: Path, release: Path, home: Path, thread: bool):
         old_view = run(link, "get", first, "-b", "240")
         assert old_view.startswith(b"[preview ")
 
+    compatible = follow and b"--after-preview" in run(link, "--help")
+    if compatible:
+        old_view = run(link, "get", first, "-b", "240")
+        assert old_view.startswith(b"[preview ")
+        original_rest = run(link, "get", first, "--after-preview", "240")
     run("bash", installer)
     installed = home / ".local/share/exactfold/releases" / version
     assert link.readlink() == installed / "exactfold"
     assert (installed / ".previous").readlink() == old
     if follow:
         args = ["get", first, "--after-preview", "240"]
+        if compatible:
+            assert run(link, *args) == original_rest
         # Earlier versions did not confirm delivery. Installing a new
         # binary cannot retroactively mark material as read.
         if previous.startswith("0.5."):
@@ -89,6 +96,8 @@ def check(old: Path, release: Path, home: Path, thread: bool):
 
     run("bash", installed / "install.sh", "--rollback")
     assert link.readlink() == old
+    if compatible:
+        assert run(link, *args) == original_rest
     assert run(link, "get", second) == after
     assert run(link, "get", first) == before
     assert b"unchanged" in run(link, "-k", "sample", raw=after)
